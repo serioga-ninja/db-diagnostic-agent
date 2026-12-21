@@ -2,6 +2,7 @@ import 'dotenv/config';
 import { readFileSync } from 'node:fs';
 import Anthropic from '@anthropic-ai/sdk';
 import { toolDefinitions, executeTool } from './tools.js';
+import { config } from './config.js';
 
 const anthropic = new Anthropic();
 
@@ -22,9 +23,9 @@ to give a confident, specific recommendation — don't call tools unnecessarily.
 async function runAgent(userQuery: string) {
   const messages: Anthropic.MessageParam[] = [{ role: 'user', content: userQuery }];
 
-  while (true) {
+  for (let i = 0; i < config.MAX_STEPS; i++) {
     const response = await anthropic.messages.create({
-      model: 'claude-sonnet-4-6',
+      model: config.AGENT_MODEL,
       max_tokens: 4000,
       system: SYSTEM_PROMPT,
       tools: toolDefinitions,
