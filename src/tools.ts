@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import Anthropic from '@anthropic-ai/sdk';
 import { getTableSchema, runExplainAnalyze } from './db.js';
-import { searchCodebase } from './codeSearch.js';
+import { readProjectFile, searchCodebase } from './codeSearch.js';
 
 interface Tool<TInput = any> {
   name: string;
@@ -54,15 +54,16 @@ const searchCodebaseTool = defineTool({
 });
 
 const readFileTool = defineTool({
-  name: "read_file",
+  name: 'read_file',
   description:
-    "Read the full contents of a specific file, to see complete context around a query found via search_codebase (e.g. when a query spans multiple lines or you need to see the full function).",
+    'Read the full contents of a source file in the analyzed codebase, to see complete context around a query found via search_codebase (e.g. when a query spans multiple lines or you need to see the full function). Only .ts, .js, .tsx and .jsx files inside the codebase can be read.',
   schema: z.object({
-    filePath: z.string().describe("Path to the file, as returned by search_codebase"),
+    filePath: z
+      .string()
+      .describe('Path to the file relative to the codebase root, as returned by search_codebase'),
   }),
   execute: async (input) => {
-    const fs = await import("fs/promises");
-    return await fs.readFile(input.filePath, "utf-8");
+    return await readProjectFile(input.filePath);
   },
 });
 
