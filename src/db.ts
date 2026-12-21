@@ -43,8 +43,21 @@ export async function runExplainAnalyze(sql: string) {
   if (!/^\s*select/i.test(sql)) {
     throw new Error('Only SELECT queries are allowed for EXPLAIN ANALYZE');
   }
-  const result = await pool.query<{ 'QUERY PLAN': string }>(
-    `EXPLAIN (ANALYZE, FORMAT JSON) ${sql}`,
-  );
-  return result.rows.at(0)?.['QUERY PLAN'];
+
+  if (sql.includes(';')) {
+    throw new Error('Do not use ";" sign in the query.');
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN READ ONLY');
+    await client.query("SET LOCAL statement_timeout = '5s'");
+    const res = await client.query<{ 'QUERY PLAN': string }>(
+      `EXPLAIN (ANALYZE, FORMAT JSON) ${sql}`,
+    );
+    return res.rows.at(0)?.['QUERY PLAN'];
+  } finally {
+    await client.query('ROLLBACK').catch(e => console.log(e));
+    client.release();
+  }
 }
