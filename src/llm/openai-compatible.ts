@@ -104,7 +104,8 @@ export class OpenAICompatibleProvider implements LLMProvider {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ model: this.model, messages, tools, max_tokens: this.maxTokens }),
-          signal: AbortSignal.timeout(15 * 60_000), // a local model on a long context can be slow
+          // a local model partly offloaded to the CPU can take ~15 min for max_tokens on a long context
+          signal: AbortSignal.timeout(30 * 60_000),
         });
         if (!response.ok) {
           throw new Error(`${this.baseUrl}: ${response.status} ${await response.text()}`);
