@@ -13,7 +13,9 @@ Process:
 3. Form a hypothesis (e.g. "missing index on user_id causes a sequential scan")
 4. If it would help, find where in the codebase this query is triggered from (search_codebase),
    so your recommendation can point to a specific file/location
-5. Give a final, specific recommendation — not generic advice
+5. If you want to recommend an index, check it first (check_index). If it does not help, fix it
+   and check again, or recommend something else
+6. Give a final, specific recommendation — not generic advice
 
 Before giving the recommendation, check it against these common mistakes:
 - Sort order: a B-tree index serves an ORDER BY only if it matches the ORDER BY column by
@@ -220,9 +222,11 @@ function runTool(call: ToolCall): Promise<ToolResult> {
         if (captureContent) tool.update({ output: content });
         return { id: call.id, content, isError: false };
       } catch (err) {
-        // the model only gets the message: print the whole error (stack, pg code/detail/hint/position)
-        console.error(`❌ ${call.name} failed:`, err);
         const message = (err as Error).message;
+        // one line: pnpm tool runs the same call and prints the whole error
+        const { code, detail, hint } = err as { code?: string; detail?: string; hint?: string };
+        const extra = [code, detail, hint].filter(Boolean).join(' · ');
+        console.error(`❌ ${call.name} failed: ${message}${extra ? ` (${extra})` : ''}`);
         tool.update({ level: 'ERROR', statusMessage: message });
         return { id: call.id, content: `Error: ${message}`, isError: true };
       }

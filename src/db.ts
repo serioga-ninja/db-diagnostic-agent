@@ -1,4 +1,4 @@
-import { Pool } from 'pg';
+import { Pool, type PoolClient } from 'pg';
 
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
@@ -48,11 +48,20 @@ export async function getTableSchema(tableName: string) {
 // EXPLAIN, EXPLAIN ANALYZE VERBOSE, EXPLAIN (ANALYZE, BUFFERS)...
 const EXPLAIN_PREFIX = /^\s*explain\b\s*(\([^)]*\)|((analyze|verbose)\b\s*)*)\s*/i;
 
-export async function runExplainAnalyze(input: string) {
+const NO_HYPOPG =
+  'The HypoPG extension is not installed in this database, so indexes cannot be checked. ' +
+  'Do not call check_index again, and say in the report that the index was not checked. ' +
+  '(To install: add the hypopg package to the Postgres server, then run ' +
+  'CREATE EXTENSION hypopg as a superuser in this database.)';
+
+// a cheaper plan by less than this is noise, e.g. a copy of an index that already exists
+const MIN_COST_DROP = 0.01;
+
+// safety: these tools should never mutate data
+function toSelect(input: string): string {
   // models often pass the whole EXPLAIN statement: keep the query, the options are ours
   const sql = input.replace(EXPLAIN_PREFIX, '');
 
-  // safety: only allow SELECT for explain (this tool should never mutate data)
   if (!/^\s*select/i.test(sql)) {
     throw new Error('Only SELECT queries are allowed for EXPLAIN ANALYZE');
   }
@@ -61,16 +70,82 @@ export async function runExplainAnalyze(input: string) {
     throw new Error('Do not use ";" sign in the query.');
   }
 
+  return sql;
+}
+
+async function inReadOnlyTransaction<T>(
+  run: (client: PoolClient) => Promise<T>,
+  { closeConnection = false } = {},
+): Promise<T> {
   const client = await pool.connect();
   try {
     await client.query('BEGIN READ ONLY');
     await client.query("SET LOCAL statement_timeout = '300s'");
-    const res = await client.query<{ 'QUERY PLAN': string }>(
+    return await run(client);
+  } finally {
+    await client.query('ROLLBACK').catch((e) => console.error(e));
+    client.release(closeConnection);
+  }
+}
+
+export async function runExplainAnalyze(input: string) {
+  const sql = toSelect(input);
+
+  const plan = await inReadOnlyTransaction(async (client) => {
+    const res = await client.query<{ 'QUERY PLAN': unknown }>(
       `EXPLAIN (ANALYZE, FORMAT JSON) ${sql}`,
     );
     return res.rows.at(0)?.['QUERY PLAN'];
-  } finally {
-    await client.query('ROLLBACK').catch(e => console.log(e));
-    client.release();
+  });
+  if (!plan) throw new Error('Postgres returned no query plan.');
+
+  return { plan, explainStripped: sql !== input };
+}
+
+// Plans the query with and without an index that is never built (HypoPG). Only the planner
+// sees it, so this compares estimated costs, not run times.
+export async function checkIndex(input: string, createIndex: string) {
+  const sql = toSelect(input);
+
+  const ddl = createIndex.trim().replace(/;$/, '');
+  // HypoPG skips other statements with a mere warning
+  if (!/^create\s+(unique\s+)?index\b/i.test(ddl)) {
+    throw new Error('createIndex must be a CREATE INDEX statement.');
   }
+  if (ddl.includes(';')) {
+    throw new Error('Check one index at a time: createIndex must be a single statement.');
+  }
+
+  // a hypothetical index lives as long as the connection, ROLLBACK does not remove it
+  const options = { closeConnection: true };
+  return inReadOnlyTransaction(async (client) => {
+    const extension = await client.query<{ schema: string }>(
+      "SELECT extnamespace::regnamespace::text AS schema FROM pg_extension WHERE extname = 'hypopg'",
+    );
+    const schema = extension.rows.at(0)?.schema;
+    if (!schema) throw new Error(NO_HYPOPG);
+
+    const explain = async () => {
+      const res = await client.query<{ 'QUERY PLAN': string }>(`EXPLAIN ${sql}`);
+      const plan = res.rows.map((row) => row['QUERY PLAN']).join('\n');
+      return { plan, cost: Number(/cost=[\d.]+\.\.([\d.]+)/.exec(plan)?.[1]) };
+    };
+
+    const before = await explain();
+    const created = await client.query<{ indexname: string }>(
+      `SELECT indexname FROM ${schema}.hypopg_create_index($1)`,
+      [ddl],
+    );
+    const indexName = created.rows.at(0)?.indexname;
+    if (!indexName) throw new Error('HypoPG did not accept the statement.');
+    const after = await explain();
+
+    return {
+      used: after.plan.includes(indexName),
+      cheaper: after.cost < before.cost * (1 - MIN_COST_DROP),
+      costBefore: before.cost,
+      costAfter: after.cost,
+      planAfter: after.plan,
+    };
+  }, options);
 }

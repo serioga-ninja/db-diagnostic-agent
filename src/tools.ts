@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { getTableSchema, runExplainAnalyze } from './db.js';
+import { checkIndex, getTableSchema, runExplainAnalyze } from './db.js';
 import type { ToolSpec } from './llm/provider.js';
 import { readProjectFile, searchCodebase } from './codeSearch.js';
 
@@ -36,10 +36,45 @@ const runExplainTool = defineTool({
     sql: z.string().describe('The SELECT query to analyze'),
   }),
   execute: async (input) => {
-    const result = await runExplainAnalyze(input.sql);
-    return JSON.stringify(result, null, 2);
+    const { plan, explainStripped } = await runExplainAnalyze(input.sql);
+    const note = explainStripped
+      ? 'Note: your EXPLAIN and its options were dropped, the plan below is from EXPLAIN (ANALYZE, FORMAT JSON). Pass only the SELECT.\n\n'
+      : '';
+    return note + JSON.stringify(plan, null, 2);
   },
 });
+
+const checkIndexTool = defineTool({
+  name: 'check_index',
+  description:
+    'Check whether Postgres would use an index you want to recommend, without creating it. Compares the estimated plan of the query with and without the index. Works for B-tree, hash and BRIN indexes, not for GIN or GiST. If the recommendation also changes the query, pass the changed query.',
+  schema: z.object({
+    sql: z.string().describe('The SELECT query the index is for'),
+    createIndex: z.string().describe('One full CREATE INDEX statement'),
+  }),
+  execute: async (input) => {
+    const { used, cheaper, costBefore, costAfter, planAfter } = await checkIndex(
+      input.sql,
+      input.createIndex,
+    );
+    return [
+      `Verdict: ${indexVerdict(used, cheaper)}`,
+      `Estimated cost: ${costBefore} without the index, ${costAfter} with it (planner units, not milliseconds).`,
+      `Plan with the index:\n${planAfter}`,
+    ].join('\n\n');
+  },
+});
+
+function indexVerdict(used: boolean, cheaper: boolean): string {
+  if (used && cheaper) return 'the index HELPS: the planner uses it and the plan is cheaper.';
+  if (cheaper) {
+    return 'the index HELPS although the plan does not read it, e.g. a unique index that lets the planner drop a join. A unique index can only be created if the column has no duplicates: say so in the report.';
+  }
+  if (used) {
+    return 'the index DOES NOT HELP: the planner can use it, but the plan is not cheaper. It may repeat an existing index.';
+  }
+  return 'the index DOES NOT HELP: the planner does not use it. Compare it with the query: column order, DESC and NULLS FIRST/LAST, a partial-index predicate the query does not contain, an expression that differs from the one in the query. Do not recommend it as is.';
+}
 
 const searchCodebaseTool = defineTool({
   name: 'search_codebase',
@@ -68,7 +103,13 @@ const readFileTool = defineTool({
 });
 
 // this is the ONLY place you touch to add a new tool
-export const tools: Tool[] = [querySchemaTool, runExplainTool, searchCodebaseTool, readFileTool];
+export const tools: Tool[] = [
+  querySchemaTool,
+  runExplainTool,
+  checkIndexTool,
+  searchCodebaseTool,
+  readFileTool,
+];
 
 // provider-neutral: each LLM provider maps these to its own tool format
 export const toolSpecs: ToolSpec[] = tools.map((tool) => ({
