@@ -63,15 +63,19 @@ export class OpenAICompatibleProvider implements LLMProvider {
         const choice = completion.choices[0];
         if (!choice) throw new Error(`${this.model} returned no choices`);
         const toolCalls = choice.message.tool_calls ?? [];
-        messages.push({
-          role: 'assistant',
-          content: choice.message.content,
-          ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {}),
-        });
+        // reasoning normally comes in a separate field; strip it if the server inlined it
+        const text = (choice.message.content ?? '').replace(/<think>[\s\S]*?<\/think>/g, '').trim();
+        // an empty reply is not kept, so the agent's retry follows the last real message
+        if (text || toolCalls.length > 0) {
+          messages.push({
+            role: 'assistant',
+            content: choice.message.content,
+            ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {}),
+          });
+        }
 
         return {
-          // reasoning normally comes in a separate field; strip it if the server inlined it
-          text: (choice.message.content ?? '').replace(/<think>[\s\S]*?<\/think>/g, '').trim(),
+          text,
           toolCalls: toolCalls.map(toToolCall),
           stopReason: choice.finish_reason,
           usage: {
@@ -79,6 +83,7 @@ export class OpenAICompatibleProvider implements LLMProvider {
             outputTokens: completion.usage?.completion_tokens ?? 0,
             costUsd: 0, // runs locally
           },
+          raw: completion,
         };
       },
     };

@@ -18,6 +18,10 @@ Process:
 Use tools as many times as needed. Stop investigating once you have enough information
 to give a confident, specific recommendation — don't call tools unnecessarily.`;
 
+// sent once per run when the model ends its turn with neither text nor tool calls
+const EMPTY_REPLY_NUDGE =
+  'Your last reply was empty. Write the final report now, based on what you have found so far.';
+
 export interface ToolCallRecord {
   step: number;
   name: string;
@@ -33,6 +37,7 @@ export interface AgentResult {
   stopReason: string; // the model's last stop reason, "max_steps" or "error"
   steps: number;
   toolCalls: ToolCallRecord[];
+  emptyReplies: { step: number; raw: unknown }[]; // raw server replies, to see why
   inputTokens: number;
   outputTokens: number;
   costUsd?: number;
@@ -61,6 +66,7 @@ export function runAgent(
           stopReason: 'max_steps',
           steps: 0,
           toolCalls: [],
+          emptyReplies: [],
           inputTokens: 0,
           outputTokens: 0,
           costUsd: 0,
@@ -89,6 +95,14 @@ export function runAgent(
                 : result.costUsd + turn.usage.costUsd;
 
             if (turn.toolCalls.length === 0) {
+              if (!turn.text) {
+                result.emptyReplies.push({ step: result.steps, raw: turn.raw });
+                console.log(`\n⚠️ empty reply (${turn.stopReason}): ${JSON.stringify(turn.raw)}`);
+                if (result.emptyReplies.length === 1 && result.steps < config.MAX_STEPS) {
+                  input = { userText: EMPTY_REPLY_NUDGE };
+                  continue;
+                }
+              }
               result.stopReason = turn.stopReason;
               result.report = turn.text || undefined;
               result.finished = Boolean(turn.text);
@@ -111,6 +125,7 @@ export function runAgent(
             maxSteps: config.MAX_STEPS,
             steps: result.steps,
             stopReason: result.stopReason,
+            emptyReplies: result.emptyReplies.length,
           },
           ...(captureContent && result.report ? { output: result.report } : {}),
           ...(result.error

@@ -79,6 +79,10 @@ function caseReport(caseName: string, expected: string, r: AgentResult): string 
     `## Expected\n\n${expected}`,
     `## Report\n\n${r.report ?? (r.error ? `Error: ${r.error}` : '(none)')}`,
     `## Tool calls\n\n${calls || '(none)'}`,
+    ...r.emptyReplies.map(
+      ({ step, raw }) =>
+        `## Empty reply at step ${step}\n\n\`\`\`json\n${JSON.stringify(raw, null, 2)}\n\`\`\``,
+    ),
   ].join('\n\n');
 }
 

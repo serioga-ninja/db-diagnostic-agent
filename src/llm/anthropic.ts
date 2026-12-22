@@ -70,7 +70,10 @@ export class AnthropicProvider implements LLMProvider {
           tools: anthropicTools,
           messages,
         });
-        messages.push({ role: 'assistant', content: response.content });
+        // the API rejects an assistant message without content, so an empty reply is not kept
+        if (response.content.some((block) => block.type === 'text' || block.type === 'tool_use')) {
+          messages.push({ role: 'assistant', content: response.content });
+        }
 
         return {
           text: response.content
@@ -83,6 +86,7 @@ export class AnthropicProvider implements LLMProvider {
           ),
           stopReason: response.stop_reason ?? 'unknown',
           usage: toUsage(this.model, response.usage),
+          raw: response,
         };
       },
     };

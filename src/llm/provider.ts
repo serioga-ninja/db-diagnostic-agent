@@ -32,6 +32,7 @@ export interface Turn {
   toolCalls: ToolCall[];
   stopReason: string;
   usage: Usage;
+  raw: unknown; // the reply as the server sent it, kept when the turn turns out empty
 }
 
 export type TurnInput = { userText: string } | { toolResults: ToolResult[] };
