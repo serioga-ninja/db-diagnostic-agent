@@ -45,7 +45,13 @@ export async function getTableSchema(tableName: string) {
   };
 }
 
-export async function runExplainAnalyze(sql: string) {
+// EXPLAIN, EXPLAIN ANALYZE VERBOSE, EXPLAIN (ANALYZE, BUFFERS)...
+const EXPLAIN_PREFIX = /^\s*explain\b\s*(\([^)]*\)|((analyze|verbose)\b\s*)*)\s*/i;
+
+export async function runExplainAnalyze(input: string) {
+  // models often pass the whole EXPLAIN statement: keep the query, the options are ours
+  const sql = input.replace(EXPLAIN_PREFIX, '');
+
   // safety: only allow SELECT for explain (this tool should never mutate data)
   if (!/^\s*select/i.test(sql)) {
     throw new Error('Only SELECT queries are allowed for EXPLAIN ANALYZE');

@@ -41,6 +41,14 @@ to give a confident, specific recommendation — don't call tools unnecessarily.
 const EMPTY_REPLY_NUDGE =
   'Your last reply was empty. Write the final report now, based on what you have found so far.';
 
+// sent when the model reports without having seen a plan: such reports state made-up numbers
+const NO_PLAN_NUDGE =
+  'Report not accepted: run_explain has not succeeded yet, so nothing in it is backed by a real ' +
+  'query plan. Call run_explain with the SELECT, fix the call if it returned an error, then write ' +
+  'the report again from what the plan shows.';
+// then the run ends as "no_plan", e.g. when the query cannot be explained at all
+const MAX_NO_PLAN_NUDGES = 2;
+
 export interface ToolCallRecord {
   step: number;
   name: string;
@@ -52,11 +60,12 @@ export interface AgentResult {
   provider: string;
   model: string;
   report?: string;
-  finished: boolean; // ended with a final report
-  stopReason: string; // the model's last stop reason, "max_steps" or "error"
+  finished: boolean; // ended with a final report backed by at least one query plan
+  stopReason: string; // the model's last stop reason, "no_plan", "max_steps" or "error"
   steps: number;
   toolCalls: ToolCallRecord[];
   emptyReplies: { step: number; raw: unknown }[]; // raw server replies, to see why
+  rejectedReports: number; // written before any run_explain succeeded
   inputTokens: number;
   outputTokens: number;
   costUsd?: number;
@@ -86,6 +95,7 @@ export function runAgent(
           steps: 0,
           toolCalls: [],
           emptyReplies: [],
+          rejectedReports: 0,
           inputTokens: 0,
           outputTokens: 0,
           costUsd: 0,
@@ -122,14 +132,32 @@ export function runAgent(
                   continue;
                 }
               }
-              result.stopReason = turn.stopReason;
-              result.report = turn.text || undefined;
-              result.finished = Boolean(turn.text);
-              if (turn.text) console.log(`\n=== Final report ===\n\n${turn.text}`);
+              const hasPlan = result.toolCalls.some((c) => c.name === 'run_explain' && !c.error);
+              // a rejected report is kept too: it is all there is if the run ends without a better one
+              result.report = turn.text || result.report;
+              if (turn.text && !hasPlan) {
+                result.rejectedReports++;
+                if (
+                  result.rejectedReports <= MAX_NO_PLAN_NUDGES &&
+                  result.steps < config.MAX_STEPS
+                ) {
+                  console.log('\n⚠️ report without a query plan: asking for run_explain');
+                  input = { userText: NO_PLAN_NUDGE };
+                  continue;
+                }
+              }
+              result.stopReason = turn.text && !hasPlan ? 'no_plan' : turn.stopReason;
+              result.finished = Boolean(turn.text) && hasPlan;
+              if (result.finished) console.log(`\n=== Final report ===\n\n${turn.text}`);
               break;
             }
           }
-          if (!result.finished) console.log(`\n⚠️ no final report (${result.stopReason})`);
+          if (!result.finished) {
+            console.log(`\n⚠️ no final report (${result.stopReason})`);
+            if (result.report) {
+              console.log(`\n=== Draft, not backed by a query plan ===\n\n${result.report}`);
+            }
+          }
         } catch (err) {
           console.error('❌ agent failed:', err);
           result.error = (err as Error).message;
@@ -145,6 +173,7 @@ export function runAgent(
             steps: result.steps,
             stopReason: result.stopReason,
             emptyReplies: result.emptyReplies.length,
+            rejectedReports: result.rejectedReports,
           },
           ...(captureContent && result.report ? { output: result.report } : {}),
           ...(result.error

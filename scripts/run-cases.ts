@@ -80,7 +80,8 @@ function caseReport(caseName: string, expected: string, r: AgentResult): string 
     `# ${caseName} · ${r.provider} (${r.model})`,
     `| report | steps | tool calls | tokens in / out | time | cost |\n|---|---|---|---|---|---|\n| ${m.report} | ${m.steps} | ${m.tools} | ${m.tokens} | ${m.time} | ${m.cost} |`,
     `## Expected\n\n${expected}`,
-    `## Report\n\n${r.report ?? (r.error ? `Error: ${r.error}` : '(none)')}`,
+    ...(r.error ? [`## Error\n\n${r.error}`] : []),
+    `## ${r.finished || !r.report ? 'Report' : 'Draft, not backed by a query plan'}\n\n${r.report ?? '(none)'}`,
     `## Tool calls\n\n${calls || '(none)'}`,
     ...r.emptyReplies.map(
       ({ step, raw }) =>
