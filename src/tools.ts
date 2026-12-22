@@ -1,6 +1,6 @@
 import { z } from 'zod';
-import Anthropic from '@anthropic-ai/sdk';
 import { getTableSchema, runExplainAnalyze } from './db.js';
+import type { ToolSpec } from './llm/provider.js';
 import { readProjectFile, searchCodebase } from './codeSearch.js';
 
 interface Tool<TInput = any> {
@@ -70,10 +70,11 @@ const readFileTool = defineTool({
 // this is the ONLY place you touch to add a new tool
 export const tools: Tool[] = [querySchemaTool, runExplainTool, searchCodebaseTool, readFileTool];
 
-export const toolDefinitions: Anthropic.Tool[] = tools.map((tool) => ({
+// provider-neutral: each LLM provider maps these to its own tool format
+export const toolSpecs: ToolSpec[] = tools.map((tool) => ({
   name: tool.name,
   description: tool.description,
-  input_schema: z.toJSONSchema(tool.schema) as Anthropic.Tool.InputSchema,
+  inputSchema: z.toJSONSchema(tool.schema) as Record<string, unknown>,
 }));
 
 export async function executeTool(name: string, rawInput: unknown): Promise<string> {

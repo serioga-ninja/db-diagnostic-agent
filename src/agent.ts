@@ -1,0 +1,169 @@
+import { propagateAttributes, startActiveObservation } from '@langfuse/tracing';
+import { config } from './config.js';
+import type { LLMProvider, ToolCall, ToolResult, TurnInput } from './llm/provider.js';
+import { executeTool, toolSpecs } from './tools.js';
+import { captureContent } from './tracing.js';
+
+const SYSTEM_PROMPT = `You are a database diagnostic agent. Your job is to investigate a slow or
+problematic query and find the root cause, then give a concrete recommendation.
+
+Process:
+1. Understand the table structure involved (query_schema)
+2. Run EXPLAIN ANALYZE on the query to see the actual execution plan (run_explain)
+3. Form a hypothesis (e.g. "missing index on user_id causes a sequential scan")
+4. If it would help, find where in the codebase this query is triggered from (search_codebase),
+   so your recommendation can point to a specific file/location
+5. Give a final, specific recommendation — not generic advice
+
+Use tools as many times as needed. Stop investigating once you have enough information
+to give a confident, specific recommendation — don't call tools unnecessarily.`;
+
+export interface ToolCallRecord {
+  step: number;
+  name: string;
+  input: unknown;
+  error?: string;
+}
+
+export interface AgentResult {
+  provider: string;
+  model: string;
+  report?: string;
+  finished: boolean; // ended with a final report
+  stopReason: string; // the model's last stop reason, "max_steps" or "error"
+  steps: number;
+  toolCalls: ToolCallRecord[];
+  inputTokens: number;
+  outputTokens: number;
+  costUsd?: number;
+  durationMs: number;
+  error?: string; // the run itself failed, e.g. the model API
+}
+
+// trace: db-diagnostic-agent (agent) → step N → the model's generation + tools
+export function runAgent(
+  query: string,
+  provider: LLMProvider,
+  options: { tags?: string[] } = {},
+): Promise<AgentResult> {
+  return propagateAttributes({ tags: [provider.name, ...(options.tags ?? [])] }, () =>
+    startActiveObservation(
+      'db-diagnostic-agent',
+      async (agent) => {
+        if (captureContent) agent.update({ input: query });
+        console.log(`🤖 ${provider.name}: ${provider.model}`);
+
+        const started = performance.now();
+        const result: AgentResult = {
+          provider: provider.name,
+          model: provider.model,
+          finished: false,
+          stopReason: 'max_steps',
+          steps: 0,
+          toolCalls: [],
+          inputTokens: 0,
+          outputTokens: 0,
+          costUsd: 0,
+          durationMs: 0,
+        };
+
+        try {
+          const chat = provider.startChat({ system: SYSTEM_PROMPT, tools: toolSpecs });
+          let input: TurnInput = { userText: query };
+
+          while (result.steps < config.MAX_STEPS) {
+            const step = ++result.steps;
+            const turn = await startActiveObservation(`step ${step}`, async () => {
+              const turn = await chat.send(input);
+              if (turn.toolCalls.length > 0) {
+                input = { toolResults: await runTools(turn.toolCalls, step, result) };
+              }
+              return turn;
+            });
+
+            result.inputTokens += turn.usage.inputTokens;
+            result.outputTokens += turn.usage.outputTokens;
+            result.costUsd =
+              result.costUsd === undefined || turn.usage.costUsd === undefined
+                ? undefined
+                : result.costUsd + turn.usage.costUsd;
+
+            if (turn.toolCalls.length === 0) {
+              result.stopReason = turn.stopReason;
+              result.report = turn.text || undefined;
+              result.finished = Boolean(turn.text);
+              if (turn.text) console.log(`\n=== Final report ===\n\n${turn.text}`);
+              break;
+            }
+          }
+          if (!result.finished) console.log(`\n⚠️ no final report (${result.stopReason})`);
+        } catch (err) {
+          console.error('❌ agent failed:', err);
+          result.error = (err as Error).message;
+          result.stopReason = 'error';
+        }
+
+        result.durationMs = Math.round(performance.now() - started);
+        agent.update({
+          metadata: {
+            provider: result.provider,
+            model: result.model,
+            maxSteps: config.MAX_STEPS,
+            steps: result.steps,
+            stopReason: result.stopReason,
+          },
+          ...(captureContent && result.report ? { output: result.report } : {}),
+          ...(result.error
+            ? { level: 'ERROR', statusMessage: result.error }
+            : result.finished
+              ? {}
+              : { level: 'WARNING', statusMessage: `no final report (${result.stopReason})` }),
+        });
+        return result;
+      },
+      { asType: 'agent' },
+    ),
+  );
+}
+
+async function runTools(
+  calls: ToolCall[],
+  step: number,
+  result: AgentResult,
+): Promise<ToolResult[]> {
+  const results: ToolResult[] = [];
+  for (const call of calls) {
+    console.log(`\n🔧 Calling tool: ${call.name}(${JSON.stringify(call.input)})`);
+    const toolResult = await runTool(call);
+    result.toolCalls.push({
+      step,
+      name: call.name,
+      input: call.input,
+      ...(toolResult.isError ? { error: toolResult.content } : {}),
+    });
+    results.push(toolResult);
+  }
+  return results;
+}
+
+function runTool(call: ToolCall): Promise<ToolResult> {
+  return startActiveObservation(
+    call.name,
+    async (tool): Promise<ToolResult> => {
+      if (captureContent) tool.update({ input: call.input });
+      try {
+        if (call.inputError) throw new Error(`invalid tool input: ${call.inputError}`);
+        const content = await executeTool(call.name, call.input);
+        if (captureContent) tool.update({ output: content });
+        return { id: call.id, content, isError: false };
+      } catch (err) {
+        // the model only gets the message: print the whole error (stack, pg code/detail/hint/position)
+        console.error(`❌ ${call.name} failed:`, err);
+        const message = (err as Error).message;
+        tool.update({ level: 'ERROR', statusMessage: message });
+        return { id: call.id, content: `Error: ${message}`, isError: true };
+      }
+    },
+    { asType: 'tool' },
+  );
+}
