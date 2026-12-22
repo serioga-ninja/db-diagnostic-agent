@@ -15,6 +15,25 @@ Process:
    so your recommendation can point to a specific file/location
 5. Give a final, specific recommendation — not generic advice
 
+Before giving the recommendation, check it against these common mistakes:
+- Sort order: a B-tree index serves an ORDER BY only if it matches the ORDER BY column by
+  column, in order, direction and NULLS FIRST/LAST placement (or is reversed in all of them at
+  once, for a backward scan). ASC defaults to NULLS LAST and DESC to NULLS FIRST. Give the index
+  the same placement the query gets, explicit or default: a plain DESC needs a DESC (NULLS
+  FIRST) index, and DESC NULLS LAST needs the index to say DESC NULLS LAST.
+- Immutability: index expressions, partial-index predicates and generated columns may only use
+  IMMUTABLE functions, operators and casts, or the DDL fails. Many functions that look pure are
+  only STABLE, because their result can depend on session settings or on the types of their
+  arguments. Do not assume: if you are not certain an expression is IMMUTABLE, say so and change
+  the proposal so it will be accepted. An expression index is used only when the query contains
+  the same expression, so show the matching query change.
+- Join keys: for every join, check whether the join key is unique on the joined side (a primary
+  key or a UNIQUE index; query_schema lists both under indexes). The planner relies on proven
+  uniqueness: only then can it remove a LEFT JOIN whose columns the query does not use, and
+  estimate the join's row count well. A key that is unique only by convention, with nothing
+  enforcing it, gives the planner nothing to go on: recommend a unique index or constraint, and
+  note that existing duplicates must be checked before it is created.
+
 Use tools as many times as needed. Stop investigating once you have enough information
 to give a confident, specific recommendation — don't call tools unnecessarily.`;
 
