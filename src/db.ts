@@ -21,15 +21,20 @@ export async function getTableSchema(tableName: string) {
     [tableName],
   );
 
+  // pg_constraint, not information_schema: the latter hides the constraints of tables the role
+  // can only SELECT from, so a read-only role would see no foreign keys at all
   const foreignKeys = await pool.query(
     `SELECT
-       tc.constraint_name, kcu.column_name,
-       ccu.table_name AS foreign_table_name,
-       ccu.column_name AS foreign_column_name
-     FROM information_schema.table_constraints tc
-     JOIN information_schema.key_column_usage kcu ON tc.constraint_name = kcu.constraint_name
-     JOIN information_schema.constraint_column_usage ccu ON ccu.constraint_name = tc.constraint_name
-     WHERE tc.constraint_type = 'FOREIGN KEY' AND tc.table_name = $1`,
+       con.conname AS constraint_name, col.attname AS column_name,
+       ref.relname AS foreign_table_name, ref_col.attname AS foreign_column_name
+     FROM pg_constraint con
+     JOIN pg_class rel ON rel.oid = con.conrelid
+     JOIN pg_class ref ON ref.oid = con.confrelid
+     CROSS JOIN LATERAL unnest(con.conkey, con.confkey) WITH ORDINALITY AS key(col, ref_col, ord)
+     JOIN pg_attribute col ON col.attrelid = con.conrelid AND col.attnum = key.col
+     JOIN pg_attribute ref_col ON ref_col.attrelid = con.confrelid AND ref_col.attnum = key.ref_col
+     WHERE con.contype = 'f' AND rel.relname = $1
+     ORDER BY con.conname, key.ord`,
     [tableName],
   );
 
