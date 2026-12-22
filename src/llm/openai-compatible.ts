@@ -42,6 +42,16 @@ export class OpenAICompatibleProvider implements LLMProvider {
     private readonly maxTokens = 8192,
   ) {}
 
+  async check(): Promise<void> {
+    const response = await fetch(`${this.baseUrl}/models`, { signal: AbortSignal.timeout(10_000) });
+    if (!response.ok) throw new Error(`${this.baseUrl}: ${response.status}`);
+    const { data } = (await response.json()) as { data: { id: string }[] };
+    const available = data.map((model) => model.id);
+    if (!available.includes(this.model)) {
+      throw new Error(`not on ${this.baseUrl}, which has: ${available.join(', ') || '(none)'}`);
+    }
+  }
+
   startChat({ system, tools }: { system: string; tools: ToolSpec[] }): ChatSession {
     const wireTools = tools.map((tool) => ({
       type: 'function' as const,

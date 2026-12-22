@@ -38,6 +38,10 @@ export class AnthropicProvider implements LLMProvider {
     private readonly maxTokens = 4000,
   ) {}
 
+  async check(): Promise<void> {
+    await this.client.models.retrieve(this.model);
+  }
+
   startChat({ system, tools }: { system: string; tools: ToolSpec[] }): ChatSession {
     const anthropicTools: Anthropic.Tool[] = tools.map((tool) => ({
       name: tool.name,

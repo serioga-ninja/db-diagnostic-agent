@@ -44,5 +44,6 @@ export interface ChatSession {
 export interface LLMProvider {
   readonly name: string;
   readonly model: string;
+  check(): Promise<void>; // throws when the server, the key or the model is not usable
   startChat(options: { system: string; tools: ToolSpec[] }): ChatSession;
 }

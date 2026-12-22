@@ -1,42 +1,60 @@
-// pnpm cases                      every case on every provider
-// pnpm cases 07                   cases whose file name starts with "07"
-// pnpm cases --providers local    one provider (claude, local or both: claude,local)
+// pnpm cases                                          every case on AGENT_MODEL
+// pnpm cases 07                                       cases whose file name starts with "07"
+// pnpm cases --model gpt-oss-20b --model qwen/qwen3.5-9b   several models, one after another
+// The model name decides who serves it (see createProvider).
 // Reports go to results/<model>/<case>.md, the last run's table to results/summary.md.
 import 'dotenv/config';
 // before any model client is created: registers the tracer provider their spans go to
 import { shutdownTracing } from '../src/tracing.js';
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { parseArgs } from 'node:util';
 import { runAgent, type AgentResult } from '../src/agent.js';
-import { createProvider, PROVIDER_NAMES, type ProviderName } from '../src/llm/index.js';
+import { config } from '../src/config.js';
+import { createProvider } from '../src/llm/index.js';
 
-const args = process.argv.slice(2);
-const providersFlag = args.indexOf('--providers');
-const providerNames = (
-  providersFlag === -1 ? [...PROVIDER_NAMES] : (args[providersFlag + 1] ?? '').split(',')
-) as ProviderName[];
-const unknown = providerNames.filter((name) => !PROVIDER_NAMES.includes(name));
-if (unknown.length > 0) {
-  console.error(`Unknown provider: ${unknown.join(', ')}. Use ${PROVIDER_NAMES.join(', ')}.`);
+const { values, positionals } = parseArgs({
+  options: { model: { type: 'string', short: 'm', multiple: true } },
+  allowPositionals: true,
+});
+// "a,b" works too, but PowerShell splits it into two arguments unless it is quoted
+const models = (values.model ?? [config.AGENT_MODEL]).flatMap((m) => m.split(',')).filter(Boolean);
+const providers = [...new Set(models)].map(createProvider);
+
+const only = positionals[0] ?? '';
+const files = readdirSync('cases').filter((f) => f.endsWith('.json') && f.startsWith(only));
+if (files.length === 0) {
+  console.error(`No cases/${only}*.json`);
   process.exit(1);
 }
-const providersValue = providersFlag === -1 ? -1 : providersFlag + 1;
-const only = args.find((arg, i) => !arg.startsWith('--') && i !== providersValue) ?? '';
 
-const files = readdirSync('cases').filter((f) => f.endsWith('.json') && f.startsWith(only));
-const providers = providerNames.map(createProvider);
-// a folder per model, not per provider: another local model must not overwrite the last one's
-const resultsDir = (model: string) => `results/${model.split('/').at(-1)}`;
+// a wrong name or key stops the batch here, not after ten failed cases per model
+const checks = await Promise.allSettled(providers.map((provider) => provider.check()));
+const problems = checks.flatMap((check, i) =>
+  check.status === 'rejected'
+    ? [`❌ ${providers[i]?.model}: ${(check.reason as Error).message}`]
+    : [],
+);
+if (problems.length > 0) {
+  console.error(problems.join('\n'));
+  process.exit(1);
+}
+
+// a folder per model, so models never overwrite each other; ":" (Ollama tags) is not allowed in
+// Windows file names
+const resultsDir = (model: string) =>
+  `results/${(model.split('/').at(-1) ?? model).replaceAll(':', '-')}`;
 for (const provider of providers) mkdirSync(resultsDir(provider.model), { recursive: true });
 
 const rows: { caseName: string; result: AgentResult }[] = [];
 
 try {
-  for (const file of files) {
-    const caseName = file.replace('.json', '');
-    const { sql, expected } = JSON.parse(readFileSync(`cases/${file}`, 'utf-8'));
+  // model by model, not case by case: the GPU holds one local model, and switching means a reload
+  for (const provider of providers) {
+    for (const file of files) {
+      const caseName = file.replace('.json', '');
+      const { sql, expected } = JSON.parse(readFileSync(`cases/${file}`, 'utf-8'));
 
-    for (const provider of providers) {
-      console.log(`\n##### ${caseName} · ${provider.name}`);
+      console.log(`\n##### ${caseName} · ${provider.model}`);
       // only the SQL goes to the agent, "expected" stays here
       const result = await runAgent(`Why is this query slow?\n\n${sql}`, provider, {
         tags: [`case:${caseName}`],
@@ -92,27 +110,27 @@ function caseReport(caseName: string, expected: string, r: AgentResult): string 
 
 function summary(all: { caseName: string; result: AgentResult }[]): string {
   const lines = [
-    '| case | provider | report | steps | tool calls | tokens in / out | time | cost |',
+    '| case | model | report | steps | tool calls | tokens in / out | time | cost |',
     '|---|---|---|---|---|---|---|---|',
     ...all.map(({ caseName, result }) => {
       const m = metrics(result);
-      return `| ${caseName} | ${result.provider} | ${m.report} | ${m.steps} | ${m.tools} | ${m.tokens} | ${m.time} | ${m.cost} |`;
+      return `| ${caseName} | ${result.model} | ${m.report} | ${m.steps} | ${m.tools} | ${m.tokens} | ${m.time} | ${m.cost} |`;
     }),
   ];
 
-  const totals = [...new Set(all.map((row) => row.result.provider))].map((name) => {
-    const runs = all.map((row) => row.result).filter((r) => r.provider === name);
+  const totals = [...new Set(all.map((row) => row.result.model))].map((model) => {
+    const runs = all.map((row) => row.result).filter((r) => r.model === model);
     const sum = (pick: (r: AgentResult) => number) => runs.reduce((s, r) => s + pick(r), 0);
     const cost = runs.some((r) => r.costUsd === undefined)
       ? '?'
       : `$${sum((r) => r.costUsd ?? 0).toFixed(4)}`;
-    return `| ${name} (${runs[0]?.model}) | ${runs.filter((r) => r.finished).length}/${runs.length} | ${sum((r) => r.steps)} | ${sum((r) => r.toolCalls.length)} (${sum((r) => r.toolCalls.filter((c) => c.error).length)} err) | ${sum((r) => r.inputTokens).toLocaleString('en')} / ${sum((r) => r.outputTokens).toLocaleString('en')} | ${(sum((r) => r.durationMs) / 1000).toFixed(0)} s | ${cost} |`;
+    return `| ${model} | ${runs.filter((r) => r.finished).length}/${runs.length} | ${sum((r) => r.steps)} | ${sum((r) => r.toolCalls.length)} (${sum((r) => r.toolCalls.filter((c) => c.error).length)} err) | ${sum((r) => r.inputTokens).toLocaleString('en')} / ${sum((r) => r.outputTokens).toLocaleString('en')} | ${(sum((r) => r.durationMs) / 1000).toFixed(0)} s | ${cost} |`;
   });
 
   return [
-    '# Claude vs local model',
+    '# Cases by model',
     '## Totals',
-    '| provider | reports | steps | tool calls | tokens in / out | time | cost |\n|---|---|---|---|---|---|---|\n' +
+    '| model | reports | steps | tool calls | tokens in / out | time | cost |\n|---|---|---|---|---|---|---|\n' +
       totals.join('\n'),
     '## By case',
     lines.join('\n'),
