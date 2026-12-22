@@ -23,5 +23,10 @@ provider?.register();
 
 // the CLI exits right after a run: export the spans still waiting in the batch
 export async function shutdownTracing(): Promise<void> {
-  await provider?.shutdown();
+  try {
+    await provider?.shutdown();
+  } catch (err) {
+    // the report is already out: a Langfuse outage or a bad key must not fail the run
+    console.error('⚠️ Langfuse export failed, traces of this run may be missing:', err);
+  }
 }
