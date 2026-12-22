@@ -2,6 +2,8 @@ import { Pool } from 'pg';
 
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
+  // idle connections would otherwise keep a finished process (pnpm tool, pnpm dev) alive for 10s
+  allowExitOnIdle: true,
 });
 
 export async function getTableSchema(tableName: string) {
@@ -51,7 +53,7 @@ export async function runExplainAnalyze(sql: string) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN READ ONLY');
-    await client.query("SET LOCAL statement_timeout = '5s'");
+    await client.query("SET LOCAL statement_timeout = '300s'");
     const res = await client.query<{ 'QUERY PLAN': string }>(
       `EXPLAIN (ANALYZE, FORMAT JSON) ${sql}`,
     );

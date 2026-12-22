@@ -58,6 +58,8 @@ async function runAgent(userQuery: string) {
           content: result,
         });
       } catch (err) {
+        // the model only gets the message: print the whole error (stack, pg code/detail/hint/position)
+        console.error(`❌ ${block.name} failed:`, err);
         toolResults.push({
           type: 'tool_result',
           tool_use_id: block.id,
