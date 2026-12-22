@@ -43,7 +43,11 @@ export class OpenAICompatibleProvider implements LLMProvider {
   ) {}
 
   async check(): Promise<void> {
-    const response = await fetch(`${this.baseUrl}/models`, { signal: AbortSignal.timeout(10_000) });
+    const response = await fetch(`${this.baseUrl}/models`, {
+      signal: AbortSignal.timeout(10_000),
+    }).catch((err: unknown) => {
+      throw new Error(`no answer from ${this.baseUrl}, is the server running?`, { cause: err });
+    });
     if (!response.ok) throw new Error(`${this.baseUrl}: ${response.status}`);
     const { data } = (await response.json()) as { data: { id: string }[] };
     const available = data.map((model) => model.id);
