@@ -31,8 +31,16 @@
     "typescript-eslint": "^8.67.0"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^0.120.0",
+    "@anthropic-ai/sdk": "^1.23.0",
+    "@langfuse/otel": "^6.2.0",
+    "@langfuse/tracing": "^6.2.0",
     "@modelcontextprotocol/sdk": "^1.30.0",
+    "@opentelemetry/api": "^1.9.1",
+    "@opentelemetry/core": "^2.12.2",
+    "@opentelemetry/exporter-trace-otlp-http": "~0.223.3",
+    "@opentelemetry/otlp-exporter-base": "~0.223.3",
+    "@opentelemetry/sdk-trace-base": "^2.12.0",
+    "@opentelemetry/sdk-trace-node": "^2.12.0",
     "dotenv": "^17.4.2",
     "pg": "^8.23.0",
     "zod": "^4.4.3"

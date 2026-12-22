@@ -1,2 +1,6 @@
 allowBuilds:
   esbuild: false
+overrides:
+  # one copy of the OpenTelemetry API: the OTel 2.x SDK that Langfuse needs requires < 1.10,
+  # and a second copy can leave the Anthropic SDK's spans outside the registered tracer provider
+  '@opentelemetry/api': ~1.9.1

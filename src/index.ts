@@ -1,6 +1,9 @@
 import 'dotenv/config';
+// before the Anthropic client below: registers the tracer provider its spans go to
+import { captureContent, shutdownTracing } from './tracing.js';
 import { readFileSync } from 'node:fs';
 import Anthropic from '@anthropic-ai/sdk';
+import { startActiveObservation } from '@langfuse/tracing';
 import { toolDefinitions, executeTool } from './tools.js';
 import { config } from './config.js';
 
@@ -20,57 +23,102 @@ Process:
 Use tools as many times as needed. Stop investigating once you have enough information
 to give a confident, specific recommendation — don't call tools unnecessarily.`;
 
+type StepResult = { done: false } | { done: true; stopReason: string | null; report?: string };
+
+// trace: db-diagnostic-agent (agent) → step N → anthropic.messages.create (generation) + tools
 async function runAgent(userQuery: string) {
-  const messages: Anthropic.MessageParam[] = [{ role: 'user', content: userQuery }];
+  await startActiveObservation(
+    'db-diagnostic-agent',
+    async (agent) => {
+      if (captureContent) agent.update({ input: userQuery });
+      const messages: Anthropic.MessageParam[] = [{ role: 'user', content: userQuery }];
 
-  for (let i = 0; i < config.MAX_STEPS; i++) {
-    const response = await anthropic.messages.create({
-      model: config.AGENT_MODEL,
-      max_tokens: 4000,
-      system: SYSTEM_PROMPT,
-      tools: toolDefinitions,
-      messages,
-    });
-
-    messages.push({ role: 'assistant', content: response.content });
-
-    if (response.stop_reason !== 'tool_use') {
-      // model is done — print final text response
-      const textBlock = response.content.find((b) => b.type === 'text');
-      if (textBlock && textBlock.type === 'text') {
-        console.log('\n=== Final report ===\n');
-        console.log(textBlock.text);
+      let steps = 0;
+      let last: StepResult = { done: false };
+      while (!last.done && steps < config.MAX_STEPS) {
+        steps++;
+        last = await startActiveObservation(`step ${steps}`, () => runStep(messages));
       }
-      break;
+
+      agent.update({
+        metadata: {
+          model: config.AGENT_MODEL,
+          maxSteps: config.MAX_STEPS,
+          steps,
+          stopReason: last.done ? last.stopReason : 'max_steps',
+        },
+        ...(captureContent && last.done ? { output: last.report } : {}),
+        ...(last.done
+          ? {}
+          : { level: 'WARNING', statusMessage: `no final report after ${steps} steps` }),
+      });
+    },
+    { asType: 'agent' },
+  );
+}
+
+async function runStep(messages: Anthropic.MessageParam[]): Promise<StepResult> {
+  const response = await anthropic.messages.create({
+    model: config.AGENT_MODEL,
+    max_tokens: 4000,
+    system: SYSTEM_PROMPT,
+    tools: toolDefinitions,
+    messages,
+  });
+
+  messages.push({ role: 'assistant', content: response.content });
+
+  if (response.stop_reason !== 'tool_use') {
+    // model is done — print final text response
+    const textBlock = response.content.find((b) => b.type === 'text');
+    if (textBlock && textBlock.type === 'text') {
+      console.log('\n=== Final report ===\n');
+      console.log(textBlock.text);
     }
+    return {
+      done: true,
+      stopReason: response.stop_reason,
+      report: textBlock?.type === 'text' ? textBlock.text : undefined,
+    };
+  }
 
-    // model wants to use tool(s) — execute each and feed results back
-    const toolUseBlocks = response.content.filter((b) => b.type === 'tool_use');
-    const toolResults: Anthropic.ToolResultBlockParam[] = [];
+  // model wants to use tool(s) — execute each and feed results back
+  const toolUseBlocks = response.content.filter((b) => b.type === 'tool_use');
+  const toolResults: Anthropic.ToolResultBlockParam[] = [];
 
-    for (const block of toolUseBlocks) {
-      console.log(`\n🔧 Calling tool: ${block.name}(${JSON.stringify(block.input)})`);
+  for (const block of toolUseBlocks) {
+    console.log(`\n🔧 Calling tool: ${block.name}(${JSON.stringify(block.input)})`);
+    toolResults.push(await runTool(block));
+  }
+
+  messages.push({ role: 'user', content: toolResults });
+  return { done: false };
+}
+
+function runTool(block: Anthropic.ToolUseBlock): Promise<Anthropic.ToolResultBlockParam> {
+  return startActiveObservation(
+    block.name,
+    async (tool): Promise<Anthropic.ToolResultBlockParam> => {
+      if (captureContent) tool.update({ input: block.input });
       try {
         const result = await executeTool(block.name, block.input);
-        toolResults.push({
-          type: 'tool_result',
-          tool_use_id: block.id,
-          content: result,
-        });
+        if (captureContent) tool.update({ output: result });
+        return { type: 'tool_result', tool_use_id: block.id, content: result };
       } catch (err) {
         // the model only gets the message: print the whole error (stack, pg code/detail/hint/position)
         console.error(`❌ ${block.name} failed:`, err);
-        toolResults.push({
+        const message = (err as Error).message;
+        tool.update({ level: 'ERROR', statusMessage: message });
+        return {
           type: 'tool_result',
           tool_use_id: block.id,
-          content: `Error: ${(err as Error).message}`,
+          content: `Error: ${message}`,
           is_error: true,
-        });
+        };
       }
-    }
-
-    messages.push({ role: 'user', content: toolResults });
-  }
+    },
+    { asType: 'tool' },
+  );
 }
 
 async function readStdin(): Promise<string> {
@@ -114,4 +162,8 @@ async function resolveQuery(): Promise<string> {
 }
 
 const query = await resolveQuery();
-await runAgent(query);
+try {
+  await runAgent(query);
+} finally {
+  await shutdownTracing();
+}
