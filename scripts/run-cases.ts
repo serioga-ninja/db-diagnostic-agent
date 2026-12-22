@@ -1,6 +1,7 @@
 // pnpm cases                      every case on every provider
 // pnpm cases 07                   cases whose file name starts with "07"
 // pnpm cases --providers local    one provider (claude, local or both: claude,local)
+// Reports go to results/<model>/<case>.md, the last run's table to results/summary.md.
 import 'dotenv/config';
 // before any model client is created: registers the tracer provider their spans go to
 import { shutdownTracing } from '../src/tracing.js';
@@ -23,7 +24,9 @@ const only = args.find((arg, i) => !arg.startsWith('--') && i !== providersValue
 
 const files = readdirSync('cases').filter((f) => f.endsWith('.json') && f.startsWith(only));
 const providers = providerNames.map(createProvider);
-for (const provider of providers) mkdirSync(`results/${provider.name}`, { recursive: true });
+// a folder per model, not per provider: another local model must not overwrite the last one's
+const resultsDir = (model: string) => `results/${model.split('/').at(-1)}`;
+for (const provider of providers) mkdirSync(resultsDir(provider.model), { recursive: true });
 
 const rows: { caseName: string; result: AgentResult }[] = [];
 
@@ -40,7 +43,7 @@ try {
       });
       rows.push({ caseName, result });
       writeFileSync(
-        `results/${provider.name}/${caseName}.md`,
+        `${resultsDir(provider.model)}/${caseName}.md`,
         caseReport(caseName, expected, result),
       );
       // after every run, so an interrupted batch keeps what it finished
