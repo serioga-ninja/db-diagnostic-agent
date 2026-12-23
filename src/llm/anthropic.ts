@@ -2,21 +2,35 @@ import Anthropic from '@anthropic-ai/sdk';
 import type { ChatSession, LLMProvider, ToolSpec, Turn, TurnInput, Usage } from './provider.js';
 
 // $ per million tokens (first-party API). A model missing here gets no cost.
-const PRICES: Record<
-  string,
-  { input: number; output: number; cacheWrite: number; cacheRead: number }
-> = {
+interface Price {
+  input: number;
+  output: number;
+  cacheWrite: number;
+  cacheRead: number;
+}
+const PRICES: Record<string, Price & { longPrompt?: Price }> = {
   'claude-sonnet-5-5': { input: 2, output: 10, cacheWrite: 2.5, cacheRead: 0.1 },
   'claude-opus-5-5': { input: 4, output: 20, cacheWrite: 5, cacheRead: 0.2 },
+  'claude-haiku-5-5': {
+    input: 0.1,
+    output: 0.5,
+    cacheWrite: 0.125,
+    cacheRead: 0.01,
+    longPrompt: { input: 0.5, output: 2.5, cacheWrite: 0.625, cacheRead: 0.05 },
+  },
 };
+// a request with a longer prompt is billed at longPrompt, where the model has one
+const LONG_PROMPT_TOKENS = 100_000;
 
 function toUsage(model: string, usage: Anthropic.Usage): Usage {
   const cacheWrite = usage.cache_creation_input_tokens ?? 0;
   const cacheRead = usage.cache_read_input_tokens ?? 0;
-  const price = PRICES[model];
+  // input_tokens excludes cached tokens on the Messages API
+  const inputTokens = usage.input_tokens + cacheWrite + cacheRead;
+  const base = PRICES[model];
+  const price = inputTokens > LONG_PROMPT_TOKENS ? (base?.longPrompt ?? base) : base;
   return {
-    // input_tokens excludes cached tokens on the Messages API
-    inputTokens: usage.input_tokens + cacheWrite + cacheRead,
+    inputTokens,
     outputTokens: usage.output_tokens,
     costUsd: price
       ? (usage.input_tokens * price.input +
