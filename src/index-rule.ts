@@ -1,6 +1,6 @@
 // The rule: a report may recommend an index only if check_index confirmed it. The prompt asks for
 // the check too, but models skip it or recommend the index against the verdict.
-import { NO_HYPOPG } from './db.js';
+import { NO_HYPOPG, simplifyBooleans } from './db.js';
 import { HELPS } from './tools.js';
 import type { ToolCall, ToolResult } from './llm/provider.js';
 
@@ -109,9 +109,7 @@ function parenthesized(text: string, start: number): string | undefined {
 function predicate(where: string): string {
   const text = where.trim();
   const inner = parenthesized(text, 0) === text ? text.slice(1, -1) : text;
-  return inner
-    .replace(/([\w.]+)\s*=\s*false\b/gi, 'not $1')
-    .replace(/([\w.]+)\s*=\s*true\b/gi, '$1');
+  return simplifyBooleans(inner);
 }
 
 function normalize(sql: string): string {

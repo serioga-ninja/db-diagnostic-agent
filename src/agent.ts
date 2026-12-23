@@ -55,7 +55,7 @@ const MAX_NO_PLAN_NUDGES = 2;
 const unconfirmedIndexNudge = (indexes: UnconfirmedIndex[]) =>
   `Report not accepted: check_index did not confirm these indexes:
 ${indexes.map(({ statement, reason }) => `- ${statement}\n  ${reason}`).join('\n')}
-Check every index you want to recommend with check_index, exactly as you write it in the report. Leave out an index that does not help, also as an option, and look for another cause if none is left. Then write the whole report again.`;
+Check every index you want to recommend with check_index, exactly as you write it in the report. Leave out an index that does not help, also as an option, and look for another cause if none is left. To explain why an index was rejected, name its columns in words, do not write its CREATE INDEX. Then write the whole report again.`;
 // then the report is accepted with a warning: the rest of it may still be right
 const MAX_INDEX_NUDGES = 2;
 

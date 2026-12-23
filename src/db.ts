@@ -102,12 +102,23 @@ export async function runExplainAnalyze(input: string) {
   return { plan, explainStripped: sql !== input };
 }
 
+// Postgres itself turns "x = false" into "NOT x", in queries and in the predicates of real indexes.
+// HypoPG keeps the predicate as written, so without this it never matches the query's.
+export function simplifyBooleans(predicate: string): string {
+  return predicate
+    .replace(/([\w."]+)\s*=\s*false\b/gi, 'NOT $1')
+    .replace(/([\w."]+)\s*=\s*true\b/gi, '$1');
+}
+
 // Plans the query with and without an index that is never built (HypoPG). Only the planner
 // sees it, so this compares estimated costs, not run times.
 export async function checkIndex(input: string, createIndex: string) {
   const sql = toSelect(input);
 
-  const ddl = createIndex.trim().replace(/;$/, '');
+  const ddl = createIndex
+    .trim()
+    .replace(/;$/, '')
+    .replace(/\bwhere\b[\s\S]*$/i, simplifyBooleans);
   // HypoPG skips other statements with a mere warning
   if (!/^create\s+(unique\s+)?index\b/i.test(ddl)) {
     throw new Error('createIndex must be a CREATE INDEX statement.');
