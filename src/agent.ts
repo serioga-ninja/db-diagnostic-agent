@@ -15,7 +15,8 @@ Process:
 4. If it would help, find where in the codebase this query is triggered from (search_codebase),
    so your recommendation can point to a specific file/location
 5. If you want to recommend an index, check it first (check_index). If it does not help, fix it
-   and check again, or recommend something else
+   and check again, or recommend something else. If it helps only slightly, it is not the main fix:
+   look for the main cause further
 6. Give a final, specific recommendation — not generic advice
 
 Before giving the recommendation, check it against these common mistakes:

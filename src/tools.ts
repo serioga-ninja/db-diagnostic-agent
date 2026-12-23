@@ -90,18 +90,38 @@ const checkIndexTool = defineTool({
     const { costBefore, costAfter, planAfter } = check;
     return [
       `Verdict: ${indexVerdict(check)}`,
-      `Estimated cost: ${costBefore} without the index, ${costAfter} with it (planner units, not milliseconds).`,
+      `Estimated cost: ${costBefore} without the index, ${costAfter} with it (${costChange(check)}; planner units, not milliseconds).`,
       `Plan with the index:\n${planAfter}`,
     ].join('\n\n');
   },
 });
 
+type IndexCheck = Awaited<ReturnType<typeof checkIndex>>;
+
+// every verdict in favour of an index starts with this: IndexRule accepts those
 export const HELPS = 'the index HELPS';
 
-function indexVerdict(check: Awaited<ReturnType<typeof checkIndex>>): string {
+// Below this an index is a side improvement. In our cases the right index cut the estimate by 69%
+// or more, and the ones that missed the cause by 1-6%.
+const SLIGHT_COST_DROP = 0.2;
+
+const costDrop = ({ costBefore, costAfter }: IndexCheck) => 1 - costAfter / costBefore;
+
+function costChange(check: IndexCheck): string {
+  const percent = Math.abs(costDrop(check) * 100);
+  if (percent < 0.1) return 'no change';
+  // one decimal, but never "100% lower"
+  const rounded = Math.min(Math.round(percent * 10) / 10, costDrop(check) > 0 ? 99.9 : Infinity);
+  return `${rounded}% ${costDrop(check) > 0 ? 'lower' : 'higher'}`;
+}
+
+function indexVerdict(check: IndexCheck): string {
   const { used, cheaper, existingCopy } = check;
   if (existingCopy) {
     return `the index DOES NOT HELP: the table already has the same index, ${existingCopy}. Look for another cause.`;
+  }
+  if (cheaper && costDrop(check) < SLIGHT_COST_DROP) {
+    return `${HELPS} ONLY SLIGHTLY: the estimated cost is just ${costChange(check)}, so it does not remove the main cause. Do not make it the main recommendation. See what the plan with the index still spends its cost on, and recommend a fix for that first, e.g. a change of the query. This index can be at most a minor extra.`;
   }
   if (used && cheaper) return `${HELPS}: the planner uses it and the plan is cheaper.`;
   if (cheaper) {
