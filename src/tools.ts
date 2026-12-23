@@ -31,7 +31,7 @@ const querySchemaTool = defineTool({
 const runExplainTool = defineTool({
   name: 'run_explain',
   description:
-    'Run EXPLAIN ANALYZE on a SELECT query to see the actual query plan, execution time, and whether indexes are used. Pass the SELECT itself, the tool adds EXPLAIN ANALYZE. Only SELECT statements are allowed.',
+    'Run EXPLAIN ANALYZE on a SELECT query to see the actual query plan, execution time, and whether indexes are used. Pass the SELECT itself, the tool adds EXPLAIN ANALYZE. Only SELECT statements, also WITH ... SELECT, are allowed.',
   schema: z.object({
     sql: z.string().describe('The SELECT query to analyze'),
   }),

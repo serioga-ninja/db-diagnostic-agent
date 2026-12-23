@@ -1,4 +1,4 @@
-import { Pool, type PoolClient } from 'pg';
+import { Pool, type PoolClient, type QueryConfig } from 'pg';
 
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
@@ -62,15 +62,19 @@ function toSelect(input: string): string {
   // models often pass the whole EXPLAIN statement: keep the query, the options are ours
   const sql = input.replace(EXPLAIN_PREFIX, '');
 
-  if (!/^\s*select/i.test(sql)) {
-    throw new Error('Only SELECT queries are allowed for EXPLAIN ANALYZE');
-  }
-
-  if (sql.includes(';')) {
-    throw new Error('Do not use ";" sign in the query.');
+  // a WITH can also hide a DELETE or an UPDATE: the read-only transaction stops those
+  if (!/^\s*(select|with)\b/i.test(sql)) {
+    throw new Error('Only SELECT queries (also WITH ... SELECT) are allowed for EXPLAIN ANALYZE');
   }
 
   return sql;
+}
+
+// The extended protocol accepts one statement only, so "select 1; drop table x" fails in Postgres
+// itself. Looking for ";" here would also reject the harmless one inside a string.
+// (@types/pg does not know queryMode yet.)
+function singleStatement(text: string): QueryConfig & { queryMode: 'extended' } {
+  return { text, queryMode: 'extended' };
 }
 
 async function inReadOnlyTransaction<T>(
@@ -93,7 +97,7 @@ export async function runExplainAnalyze(input: string) {
 
   const plan = await inReadOnlyTransaction(async (client) => {
     const res = await client.query<{ 'QUERY PLAN': unknown }>(
-      `EXPLAIN (ANALYZE, FORMAT JSON) ${sql}`,
+      singleStatement(`EXPLAIN (ANALYZE, FORMAT JSON) ${sql}`),
     );
     return res.rows.at(0)?.['QUERY PLAN'];
   });
@@ -137,7 +141,7 @@ export async function checkIndex(input: string, createIndex: string) {
     if (!schema) throw new Error(NO_HYPOPG);
 
     const explain = async () => {
-      const res = await client.query<{ 'QUERY PLAN': string }>(`EXPLAIN ${sql}`);
+      const res = await client.query<{ 'QUERY PLAN': string }>(singleStatement(`EXPLAIN ${sql}`));
       const plan = res.rows.map((row) => row['QUERY PLAN']).join('\n');
       return { plan, cost: Number(/cost=[\d.]+\.\.([\d.]+)/.exec(plan)?.[1]) };
     };
