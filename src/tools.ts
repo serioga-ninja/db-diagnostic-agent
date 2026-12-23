@@ -40,9 +40,42 @@ const runExplainTool = defineTool({
     const note = explainStripped
       ? 'Note: your EXPLAIN and its options were dropped, the plan below is from EXPLAIN (ANALYZE, FORMAT JSON). Pass only the SELECT.\n\n'
       : '';
-    return note + JSON.stringify(plan, null, 2);
+    return note + parallelRowsNote(plan) + JSON.stringify(plan, null, 2);
   },
 });
+
+interface PlanNode {
+  'Node Type': string;
+  'Parallel Aware'?: boolean;
+  'Relation Name'?: string;
+  'Actual Rows'?: number;
+  'Actual Loops'?: number;
+  Plans?: PlanNode[];
+}
+
+// In a parallel plan EXPLAIN shows rows per process. Models read them as totals and then see
+// duplicates where there are none, so the totals are spelled out.
+export function parallelRowsNote(plan: unknown): string {
+  const totals: string[] = [];
+  const visit = (node: PlanNode) => {
+    const rows = node['Actual Rows'] ?? 0;
+    const loops = node['Actual Loops'] ?? 0;
+    // a node that is not parallel aware runs in full in every process: a sum would count rows twice
+    if (node['Parallel Aware'] && node['Relation Name'] && loops > 1) {
+      totals.push(
+        `- ${node['Node Type']} on ${node['Relation Name']}: ${rows} rows x ${loops} processes = about ${Math.round(rows * loops)} rows`,
+      );
+    }
+    node.Plans?.forEach(visit);
+  };
+  (plan as { Plan: PlanNode }[]).forEach((entry) => visit(entry.Plan));
+  if (totals.length === 0) return '';
+
+  return (
+    'Note: this plan is parallel. Below a Gather node, "Actual Rows", "Plan Rows" and "Rows Removed by Filter" are per process, not totals. ' +
+    `Totals of the parallel scans:\n${totals.join('\n')}\n\n`
+  );
+}
 
 const checkIndexTool = defineTool({
   name: 'check_index',
