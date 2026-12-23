@@ -48,7 +48,7 @@ export async function getTableSchema(tableName: string) {
 // EXPLAIN, EXPLAIN ANALYZE VERBOSE, EXPLAIN (ANALYZE, BUFFERS)...
 const EXPLAIN_PREFIX = /^\s*explain\b\s*(\([^)]*\)|((analyze|verbose)\b\s*)*)\s*/i;
 
-const NO_HYPOPG =
+export const NO_HYPOPG =
   'The HypoPG extension is not installed in this database, so indexes cannot be checked. ' +
   'Do not call check_index again, and say in the report that the index was not checked. ' +
   '(To install: add the hypopg package to the Postgres server, then run ' +
@@ -132,20 +132,27 @@ export async function checkIndex(input: string, createIndex: string) {
     };
 
     const before = await explain();
-    const created = await client.query<{ indexname: string }>(
-      `SELECT indexname FROM ${schema}.hypopg_create_index($1)`,
+    const created = await client.query<{ indexrelid: number; indexname: string }>(
+      `SELECT indexrelid, indexname FROM ${schema}.hypopg_create_index($1)`,
       [ddl],
     );
-    const indexName = created.rows.at(0)?.indexname;
-    if (!indexName) throw new Error('HypoPG did not accept the statement.');
+    const index = created.rows.at(0);
+    if (!index) throw new Error('HypoPG did not accept the statement.');
+    // HypoPG writes the definition the way Postgres does, only without a name
+    const same = await client.query<{ indexname: string }>(
+      `SELECT indexname FROM pg_indexes
+       WHERE regexp_replace(indexdef, 'INDEX .+? ON ', 'INDEX ON ') = ${schema}.hypopg_get_indexdef($1)`,
+      [index.indexrelid],
+    );
     const after = await explain();
 
     return {
-      used: after.plan.includes(indexName),
+      used: after.plan.includes(index.indexname),
       cheaper: after.cost < before.cost * (1 - MIN_COST_DROP),
       costBefore: before.cost,
       costAfter: after.cost,
       planAfter: after.plan,
+      existingCopy: same.rows.at(0)?.indexname,
     };
   }, options);
 }

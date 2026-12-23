@@ -1,5 +1,6 @@
 import { propagateAttributes, startActiveObservation } from '@langfuse/tracing';
 import { config } from './config.js';
+import { checkVerdict, IndexRule, type UnconfirmedIndex } from './index-rule.js';
 import type { LLMProvider, ToolCall, ToolResult, TurnInput } from './llm/provider.js';
 import { executeTool, toolSpecs } from './tools.js';
 import { captureContent } from './tracing.js';
@@ -51,11 +52,19 @@ const NO_PLAN_NUDGE =
 // then the run ends as "no_plan", e.g. when the query cannot be explained at all
 const MAX_NO_PLAN_NUDGES = 2;
 
+const unconfirmedIndexNudge = (indexes: UnconfirmedIndex[]) =>
+  `Report not accepted: check_index did not confirm these indexes:
+${indexes.map(({ statement, reason }) => `- ${statement}\n  ${reason}`).join('\n')}
+Check every index you want to recommend with check_index, exactly as you write it in the report. Leave out an index that does not help, also as an option, and look for another cause if none is left. Then write the whole report again.`;
+// then the report is accepted with a warning: the rest of it may still be right
+const MAX_INDEX_NUDGES = 2;
+
 export interface ToolCallRecord {
   step: number;
   name: string;
   input: unknown;
   error?: string;
+  verdict?: string; // of check_index
 }
 
 export interface AgentResult {
@@ -67,7 +76,8 @@ export interface AgentResult {
   steps: number;
   toolCalls: ToolCallRecord[];
   emptyReplies: { step: number; raw: unknown }[]; // raw server replies, to see why
-  rejectedReports: number; // written before any run_explain succeeded
+  rejectedReports: number; // sent back to the model: no query plan or an unconfirmed index
+  unconfirmedIndexes: UnconfirmedIndex[]; // in the last report
   inputTokens: number;
   outputTokens: number;
   costUsd?: number;
@@ -98,6 +108,7 @@ export function runAgent(
           toolCalls: [],
           emptyReplies: [],
           rejectedReports: 0,
+          unconfirmedIndexes: [],
           inputTokens: 0,
           outputTokens: 0,
           costUsd: 0,
@@ -107,13 +118,16 @@ export function runAgent(
         try {
           const chat = provider.startChat({ system: SYSTEM_PROMPT, tools: toolSpecs });
           let input: TurnInput = { userText: query };
+          const indexRule = new IndexRule();
+          let noPlanNudges = 0;
+          let indexNudges = 0;
 
           while (result.steps < config.MAX_STEPS) {
             const step = ++result.steps;
             const turn = await startActiveObservation(`step ${step}`, async () => {
               const turn = await chat.send(input);
               if (turn.toolCalls.length > 0) {
-                input = { toolResults: await runTools(turn.toolCalls, step, result) };
+                input = { toolResults: await runTools(turn.toolCalls, step, result, indexRule) };
               }
               return turn;
             });
@@ -139,25 +153,42 @@ export function runAgent(
               result.report = turn.text || result.report;
               if (turn.text && !hasPlan) {
                 result.rejectedReports++;
-                if (
-                  result.rejectedReports <= MAX_NO_PLAN_NUDGES &&
-                  result.steps < config.MAX_STEPS
-                ) {
+                if (noPlanNudges < MAX_NO_PLAN_NUDGES && result.steps < config.MAX_STEPS) {
+                  noPlanNudges++;
                   console.log('\n⚠️ report without a query plan: asking for run_explain');
                   input = { userText: NO_PLAN_NUDGE };
                   continue;
                 }
               }
+              if (turn.text && hasPlan) {
+                result.unconfirmedIndexes = indexRule.unconfirmed(turn.text);
+                if (
+                  result.unconfirmedIndexes.length > 0 &&
+                  indexNudges < MAX_INDEX_NUDGES &&
+                  result.steps < config.MAX_STEPS
+                ) {
+                  indexNudges++;
+                  result.rejectedReports++;
+                  console.log('\n⚠️ report with an unconfirmed index: asking for check_index');
+                  input = { userText: unconfirmedIndexNudge(result.unconfirmedIndexes) };
+                  continue;
+                }
+              }
               result.stopReason = turn.text && !hasPlan ? 'no_plan' : turn.stopReason;
               result.finished = Boolean(turn.text) && hasPlan;
-              if (result.finished) console.log(`\n=== Final report ===\n\n${turn.text}`);
+              if (result.finished) {
+                console.log(`\n=== Final report ===\n\n${turn.text}`);
+                for (const { statement, reason } of result.unconfirmedIndexes) {
+                  console.log(`\n⚠️ check_index did not confirm: ${statement}\n   ${reason}`);
+                }
+              }
               break;
             }
           }
           if (!result.finished) {
             console.log(`\n⚠️ no final report (${result.stopReason})`);
             if (result.report) {
-              console.log(`\n=== Draft, not backed by a query plan ===\n\n${result.report}`);
+              console.log(`\n=== ${draftTitle(result)} ===\n\n${result.report}`);
             }
           }
         } catch (err) {
@@ -176,6 +207,7 @@ export function runAgent(
             stopReason: result.stopReason,
             emptyReplies: result.emptyReplies.length,
             rejectedReports: result.rejectedReports,
+            unconfirmedIndexes: result.unconfirmedIndexes.length,
           },
           ...(captureContent && result.report ? { output: result.report } : {}),
           ...(result.error
@@ -191,20 +223,31 @@ export function runAgent(
   );
 }
 
+export function draftTitle(result: AgentResult): string {
+  return result.unconfirmedIndexes.length > 0
+    ? 'Draft, sent back because of an unconfirmed index'
+    : 'Draft, not backed by a query plan';
+}
+
 async function runTools(
   calls: ToolCall[],
   step: number,
   result: AgentResult,
+  indexRule: IndexRule,
 ): Promise<ToolResult[]> {
   const results: ToolResult[] = [];
   for (const call of calls) {
     console.log(`\n🔧 Calling tool: ${call.name}(${JSON.stringify(call.input)})`);
     const toolResult = await runTool(call);
+    indexRule.record(call, toolResult);
+    const verdict = call.name === 'check_index' ? checkVerdict(toolResult.content) : undefined;
+    if (verdict) console.log(`   ${verdict}`);
     result.toolCalls.push({
       step,
       name: call.name,
       input: call.input,
       ...(toolResult.isError ? { error: toolResult.content } : {}),
+      ...(verdict ? { verdict } : {}),
     });
     results.push(toolResult);
   }

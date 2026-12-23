@@ -8,7 +8,7 @@ import 'dotenv/config';
 import { shutdownTracing } from '../src/tracing.js';
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
-import { runAgent, type AgentResult } from '../src/agent.js';
+import { draftTitle, runAgent, type AgentResult } from '../src/agent.js';
 import { config } from '../src/config.js';
 import { createProvider } from '../src/llm/index.js';
 
@@ -75,8 +75,9 @@ try {
 }
 
 function metrics(r: AgentResult) {
+  const accepted = r.unconfirmedIndexes.length > 0 ? '⚠️ unconfirmed index' : '✅';
   return {
-    report: r.error ? `❌ ${r.stopReason}` : r.finished ? '✅' : `⚠️ ${r.stopReason}`,
+    report: r.error ? `❌ ${r.stopReason}` : r.finished ? accepted : `⚠️ ${r.stopReason}`,
     steps: String(r.steps),
     tools: `${r.toolCalls.length} (${r.toolCalls.filter((c) => c.error).length} err)`,
     tokens: `${r.inputTokens.toLocaleString('en')} / ${r.outputTokens.toLocaleString('en')}`,
@@ -91,7 +92,8 @@ function caseReport(caseName: string, expected: string, r: AgentResult): string 
     .map(
       (c, i) =>
         `${i + 1}. step ${c.step} · \`${c.name}\` \`${JSON.stringify(c.input)}\`` +
-        (c.error ? `\n   ❌ ${c.error.split('\n')[0]}` : ''),
+        (c.error ? `\n   ❌ ${c.error.split('\n')[0]}` : '') +
+        (c.verdict ? `\n   → ${c.verdict}` : ''),
     )
     .join('\n');
   return [
@@ -99,7 +101,12 @@ function caseReport(caseName: string, expected: string, r: AgentResult): string 
     `| report | steps | tool calls | tokens in / out | time | cost |\n|---|---|---|---|---|---|\n| ${m.report} | ${m.steps} | ${m.tools} | ${m.tokens} | ${m.time} | ${m.cost} |`,
     `## Expected\n\n${expected}`,
     ...(r.error ? [`## Error\n\n${r.error}`] : []),
-    `## ${r.finished || !r.report ? 'Report' : 'Draft, not backed by a query plan'}\n\n${r.report ?? '(none)'}`,
+    `## ${r.finished || !r.report ? 'Report' : draftTitle(r)}\n\n${r.report ?? '(none)'}`,
+    ...(r.unconfirmedIndexes.length > 0
+      ? [
+          `## Not confirmed by check_index\n\n${r.unconfirmedIndexes.map(({ statement, reason }) => `- \`${statement}\`\n  ${reason}`).join('\n')}`,
+        ]
+      : []),
     `## Tool calls\n\n${calls || '(none)'}`,
     ...r.emptyReplies.map(
       ({ step, raw }) =>

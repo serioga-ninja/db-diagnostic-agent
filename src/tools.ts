@@ -53,22 +53,26 @@ const checkIndexTool = defineTool({
     createIndex: z.string().describe('One full CREATE INDEX statement'),
   }),
   execute: async (input) => {
-    const { used, cheaper, costBefore, costAfter, planAfter } = await checkIndex(
-      input.sql,
-      input.createIndex,
-    );
+    const check = await checkIndex(input.sql, input.createIndex);
+    const { costBefore, costAfter, planAfter } = check;
     return [
-      `Verdict: ${indexVerdict(used, cheaper)}`,
+      `Verdict: ${indexVerdict(check)}`,
       `Estimated cost: ${costBefore} without the index, ${costAfter} with it (planner units, not milliseconds).`,
       `Plan with the index:\n${planAfter}`,
     ].join('\n\n');
   },
 });
 
-function indexVerdict(used: boolean, cheaper: boolean): string {
-  if (used && cheaper) return 'the index HELPS: the planner uses it and the plan is cheaper.';
+export const HELPS = 'the index HELPS';
+
+function indexVerdict(check: Awaited<ReturnType<typeof checkIndex>>): string {
+  const { used, cheaper, existingCopy } = check;
+  if (existingCopy) {
+    return `the index DOES NOT HELP: the table already has the same index, ${existingCopy}. Look for another cause.`;
+  }
+  if (used && cheaper) return `${HELPS}: the planner uses it and the plan is cheaper.`;
   if (cheaper) {
-    return 'the index HELPS although the plan does not read it, e.g. a unique index that lets the planner drop a join. A unique index can only be created if the column has no duplicates: say so in the report.';
+    return `${HELPS} although the plan does not read it, e.g. a unique index that lets the planner drop a join. A unique index can only be created if the column has no duplicates: say so in the report.`;
   }
   if (used) {
     return 'the index DOES NOT HELP: the planner can use it, but the plan is not cheaper. It may repeat an existing index.';
