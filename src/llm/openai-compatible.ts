@@ -1,5 +1,8 @@
 // A model behind an OpenAI-compatible chat completions API with function calling:
 // LM Studio, Ollama, llama.cpp server, vLLM.
+import { request as httpRequest } from 'node:http';
+import { request as httpsRequest } from 'node:https';
+import { text as readText } from 'node:stream/consumers';
 import { startActiveObservation } from '@langfuse/tracing';
 import { captureContent } from '../tracing.js';
 import type { ChatSession, LLMProvider, ToolCall, ToolSpec, Turn, TurnInput } from './provider.js';
@@ -30,6 +33,35 @@ function toToolCall(call: WireToolCall): ToolCall {
   } catch {
     return { ...base, input: call.function.arguments, inputError: 'arguments are not valid JSON' };
   }
+}
+
+// a local model partly offloaded to the CPU can take ~15 min for max_tokens on a long context
+const REPLY_TIMEOUT_MS = 30 * 60_000;
+
+// LM Studio answers 400 when it cannot parse what the model wrote (seen with gpt-oss). The reply
+// is sampled anew on every attempt, so asking again usually works
+const UNPARSED_REPLY = 'does not match the expected';
+const MAX_ATTEMPTS = 3;
+
+// not fetch: it gives up when the headers take over 5 minutes, and without streaming they only
+// come once the whole reply is generated
+async function postJson(url: string, body: unknown): Promise<{ status: number; text: string }> {
+  const request = url.startsWith('https:') ? httpsRequest : httpRequest;
+  return new Promise((resolve, reject) => {
+    const req = request(
+      url,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        signal: AbortSignal.timeout(REPLY_TIMEOUT_MS),
+      },
+      (res) => {
+        readText(res).then((text) => resolve({ status: res.statusCode ?? 0, text }), reject);
+      },
+    );
+    req.on('error', reject);
+    req.end(JSON.stringify(body));
+  });
 }
 
 export class OpenAICompatibleProvider implements LLMProvider {
@@ -114,17 +146,7 @@ export class OpenAICompatibleProvider implements LLMProvider {
           ...(captureContent ? { input: messages } : {}),
         });
 
-        const response = await fetch(`${this.baseUrl}/chat/completions`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ model: this.model, messages, tools, max_tokens: this.maxTokens }),
-          // a local model partly offloaded to the CPU can take ~15 min for max_tokens on a long context
-          signal: AbortSignal.timeout(30 * 60_000),
-        });
-        if (!response.ok) {
-          throw new Error(`${this.baseUrl}: ${response.status} ${await response.text()}`);
-        }
-        const completion = (await response.json()) as ChatCompletion;
+        const completion = await this.requestCompletion(messages, tools);
 
         generation.update({
           usageDetails: {
@@ -138,5 +160,24 @@ export class OpenAICompatibleProvider implements LLMProvider {
       },
       { asType: 'generation' },
     );
+  }
+
+  private async requestCompletion(
+    messages: WireMessage[],
+    tools: unknown[],
+  ): Promise<ChatCompletion> {
+    for (let attempt = 1; ; attempt++) {
+      const { status, text } = await postJson(`${this.baseUrl}/chat/completions`, {
+        model: this.model,
+        messages,
+        tools,
+        max_tokens: this.maxTokens,
+      });
+      if (status === 200) return JSON.parse(text) as ChatCompletion;
+      if (attempt === MAX_ATTEMPTS || !text.includes(UNPARSED_REPLY)) {
+        throw new Error(`${this.baseUrl}: ${status} ${text}`);
+      }
+      console.log(`\n⚠️ ${this.baseUrl} could not parse the reply, asking again`);
+    }
   }
 }
