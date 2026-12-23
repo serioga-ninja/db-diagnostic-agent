@@ -16,7 +16,9 @@ Process:
    so your recommendation can point to a specific file/location
 5. If you want to recommend an index, check it first (check_index). If it does not help, fix it
    and check again, or recommend something else. If it helps only slightly, it is not the main fix:
-   look for the main cause further
+   look for the main cause further. Do not write that no index helps before check_index has
+   rejected one on the table where the plan spends the most lookups (high Actual Loops) or
+   discards the most rows, even if that table is already read through an index
 6. Give a final, specific recommendation — not generic advice
 
 Before giving the recommendation, check it against these common mistakes:

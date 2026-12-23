@@ -1,19 +1,23 @@
 // pnpm cases                                          every case on AGENT_MODEL
 // pnpm cases 07                                       cases whose file name starts with "07"
 // pnpm cases --model gpt-oss-20b --model qwen/qwen3.5-9b   several models, one after another
+// pnpm cases --set tuning                             the cases in cases/tuning/ instead of cases/
 // The model name decides who serves it (see createProvider).
 // Reports go to results/<model>/<case>.md, the last run's table to results/summary.md.
 import 'dotenv/config';
 // before any model client is created: registers the tracer provider their spans go to
 import { shutdownTracing } from '../src/tracing.js';
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { draftTitle, runAgent, type AgentResult } from '../src/agent.js';
 import { config } from '../src/config.js';
 import { createProvider } from '../src/llm/index.js';
 
 const { values, positionals } = parseArgs({
-  options: { model: { type: 'string', short: 'm', multiple: true } },
+  options: {
+    model: { type: 'string', short: 'm', multiple: true },
+    set: { type: 'string', short: 's' },
+  },
   allowPositionals: true,
 });
 // "a,b" works too, but PowerShell splits it into two arguments unless it is quoted
@@ -21,9 +25,14 @@ const models = (values.model ?? [config.AGENT_MODEL]).flatMap((m) => m.split(','
 const providers = [...new Set(models)].map(createProvider);
 
 const only = positionals[0] ?? '';
-const files = readdirSync('cases').filter((f) => f.endsWith('.json') && f.startsWith(only));
+const casesDir = values.set ? `cases/${values.set}` : 'cases';
+if (!existsSync(casesDir)) {
+  console.error(`No folder ${casesDir}`);
+  process.exit(1);
+}
+const files = readdirSync(casesDir).filter((f) => f.endsWith('.json') && f.startsWith(only));
 if (files.length === 0) {
-  console.error(`No cases/${only}*.json`);
+  console.error(`No ${casesDir}/${only}*.json`);
   process.exit(1);
 }
 
@@ -52,7 +61,7 @@ try {
   for (const provider of providers) {
     for (const file of files) {
       const caseName = file.replace('.json', '');
-      const { sql, expected } = JSON.parse(readFileSync(`cases/${file}`, 'utf-8'));
+      const { sql, expected } = JSON.parse(readFileSync(`${casesDir}/${file}`, 'utf-8'));
 
       console.log(`\n##### ${caseName} · ${provider.model}`);
       // only the SQL goes to the agent, "expected" stays here
