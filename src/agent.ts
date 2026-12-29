@@ -88,11 +88,17 @@ export interface AgentResult {
   error?: string; // the run itself failed, e.g. the model API
 }
 
+// what happens during a run, as it happens: `pnpm dev --json` prints these for the web interface
+export type AgentEvent =
+  | { type: 'tool_start'; step: number; name: string; input: unknown }
+  | { type: 'tool_end'; step: number; name: string; output: string; isError: boolean }
+  | { type: 'report_rejected'; reason: 'no_plan' | 'unconfirmed_index' };
+
 // trace: db-diagnostic-agent (agent) → step N → the model's generation + tools
 export function runAgent(
   query: string,
   provider: LLMProvider,
-  options: { tags?: string[] } = {},
+  options: { tags?: string[]; onEvent?: (event: AgentEvent) => void } = {},
 ): Promise<AgentResult> {
   return propagateAttributes({ tags: [provider.name, ...(options.tags ?? [])] }, () =>
     startActiveObservation(
@@ -130,7 +136,15 @@ export function runAgent(
             const turn = await startActiveObservation(`step ${step}`, async () => {
               const turn = await chat.send(input);
               if (turn.toolCalls.length > 0) {
-                input = { toolResults: await runTools(turn.toolCalls, step, result, indexRule) };
+                input = {
+                  toolResults: await runTools(
+                    turn.toolCalls,
+                    step,
+                    result,
+                    indexRule,
+                    options.onEvent,
+                  ),
+                };
               }
               return turn;
             });
@@ -159,6 +173,7 @@ export function runAgent(
                 if (noPlanNudges < MAX_NO_PLAN_NUDGES && result.steps < config.MAX_STEPS) {
                   noPlanNudges++;
                   console.log('\n⚠️ report without a query plan: asking for run_explain');
+                  options.onEvent?.({ type: 'report_rejected', reason: 'no_plan' });
                   input = { userText: NO_PLAN_NUDGE };
                   continue;
                 }
@@ -173,6 +188,7 @@ export function runAgent(
                   indexNudges++;
                   result.rejectedReports++;
                   console.log('\n⚠️ report with an unconfirmed index: asking for check_index');
+                  options.onEvent?.({ type: 'report_rejected', reason: 'unconfirmed_index' });
                   input = { userText: unconfirmedIndexNudge(result.unconfirmedIndexes) };
                   continue;
                 }
@@ -237,11 +253,20 @@ async function runTools(
   step: number,
   result: AgentResult,
   indexRule: IndexRule,
+  onEvent?: (event: AgentEvent) => void,
 ): Promise<ToolResult[]> {
   const results: ToolResult[] = [];
   for (const call of calls) {
     console.log(`\n🔧 Calling tool: ${call.name}(${JSON.stringify(call.input)})`);
+    onEvent?.({ type: 'tool_start', step, name: call.name, input: call.input });
     const toolResult = await runTool(call);
+    onEvent?.({
+      type: 'tool_end',
+      step,
+      name: call.name,
+      output: toolResult.content,
+      isError: toolResult.isError,
+    });
     indexRule.record(call, toolResult);
     const verdict = call.name === 'check_index' ? checkVerdict(toolResult.content) : undefined;
     if (verdict) console.log(`   ${verdict}`);

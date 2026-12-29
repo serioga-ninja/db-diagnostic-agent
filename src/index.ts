@@ -3,12 +3,16 @@ import 'dotenv/config';
 import { shutdownTracing } from './tracing.js';
 import { readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
-import { runAgent } from './agent.js';
+import { runAgent, type AgentEvent, type AgentResult } from './agent.js';
 import { config } from './config.js';
 import { createProvider } from './llm/index.js';
 
 const { values, positionals } = parseArgs({
-  options: { model: { type: 'string', short: 'm' }, file: { type: 'string', short: 'f' } },
+  options: {
+    model: { type: 'string', short: 'm' },
+    file: { type: 'string', short: 'f' },
+    json: { type: 'boolean' }, // one JSON event per line on stdout, for ui/app.py
+  },
   allowPositionals: true,
 });
 
@@ -39,10 +43,32 @@ async function resolveQuery(): Promise<string> {
   process.exit(1);
 }
 
+type CliEvent =
+  | AgentEvent
+  | { type: 'start'; model: string; maxSteps: number }
+  | { type: 'result'; result: AgentResult }
+  | { type: 'failed'; message: string };
+
+function printEvent(event: CliEvent): void {
+  process.stdout.write(`${JSON.stringify(event)}\n`);
+}
+// stdout then carries events only: the log goes to stderr
+if (values.json) console.log = console.error;
+
 const query = await resolveQuery();
 try {
-  const result = await runAgent(query, createProvider(values.model ?? config.AGENT_MODEL));
+  const provider = createProvider(values.model ?? config.AGENT_MODEL);
+  if (values.json) {
+    printEvent({ type: 'start', model: provider.model, maxSteps: config.MAX_STEPS });
+    await provider.check(); // a wrong name or key gets a clear message, not a failed run
+  }
+  const result = await runAgent(query, provider, values.json ? { onEvent: printEvent } : {});
+  if (values.json) printEvent({ type: 'result', result });
   if (result.error) process.exitCode = 1;
+} catch (err) {
+  if (!values.json) throw err;
+  printEvent({ type: 'failed', message: (err as Error).message });
+  process.exitCode = 1;
 } finally {
   await shutdownTracing();
 }

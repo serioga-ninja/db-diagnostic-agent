@@ -1,0 +1,11 @@
+[server]
+# only this computer: whoever opens the page can run queries on the database in .env.
+# To let colleagues in: pnpm ui --server.address 0.0.0.0
+address = "localhost"
+
+[browser]
+gatherUsageStats = false
+
+[client]
+# no Deploy button: it offers to publish the app to Streamlit's cloud
+toolbarMode = "minimal"

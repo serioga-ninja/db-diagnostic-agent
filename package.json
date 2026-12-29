@@ -8,6 +8,7 @@
     "dev": "tsx src/index.ts",
     "tool": "tsx src/run-tool.ts",
     "cases": "tsx scripts/run-cases.ts",
+    "ui": "python -m streamlit run ui/app.py",
     "build": "tsc",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
