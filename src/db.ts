@@ -1,5 +1,5 @@
 import { Pool, type PoolClient, type QueryConfig } from 'pg';
-import { mostExpensiveTable } from './plan-cost.js';
+import { columnsRead, mentions, mostExpensiveTable } from './plan-cost.js';
 
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
@@ -162,13 +162,24 @@ export async function checkIndex(input: string, createIndex: string) {
     );
     const after = await explain();
     const afterJson = await client.query<{ 'QUERY PLAN': unknown }>(
-      singleStatement(`EXPLAIN (FORMAT JSON) ${sql}`),
+      singleStatement(`EXPLAIN (VERBOSE, FORMAT JSON) ${sql}`),
     );
-    const onTable = await client.query<{ relname: string }>(
-      `SELECT c.relname FROM ${schema}.hypopg() h JOIN pg_class c ON c.oid = h.indrelid
+    const jsonPlan = afterJson.rows.at(0)?.['QUERY PLAN'];
+    const mostExpensive = mostExpensiveTable(jsonPlan);
+    const columnsNeeded =
+      mostExpensive && (await neededColumns(client, jsonPlan, mostExpensive.table));
+    const onTable = await client.query<{ relname: string; columns: string[]; indexdef: string }>(
+      `SELECT c.relname, ${schema}.hypopg_get_indexdef(h.indexrelid) AS indexdef,
+         ARRAY(SELECT quote_ident(a.attname) FROM pg_attribute a
+               WHERE a.attrelid = h.indrelid AND a.attnum = ANY (h.indkey::int2[])) AS columns
+       FROM ${schema}.hypopg() h JOIN pg_class c ON c.oid = h.indrelid
        WHERE h.indexrelid = $1`,
       [index.indexrelid],
     );
+
+    const columnsInIndex = onTable.rows.at(0)?.columns ?? [];
+    // HypoPG writes the names in its definitions without quotes
+    const predicate = bareName(onTable.rows.at(0)?.indexdef.split(' WHERE ')[1] ?? '');
 
     return {
       used: after.plan.includes(index.indexname),
@@ -177,8 +188,30 @@ export async function checkIndex(input: string, createIndex: string) {
       costAfter: after.cost,
       planAfter: after.plan,
       indexTable: onTable.rows.at(0)?.relname,
-      mostExpensive: mostExpensiveTable(afterJson.rows.at(0)?.['QUERY PLAN']),
+      mostExpensive,
+      columnsNeeded,
+      // a column in the predicate of a partial index counts as covered
+      columnsMissing: columnsNeeded?.filter(
+        (column) => !columnsInIndex.includes(column) && !mentions(predicate, bareName(column)),
+      ),
       existingCopy: same.rows.at(0)?.indexname,
     };
   }, options);
+}
+
+const bareName = (sql: string) => sql.replaceAll('"', '');
+
+// as SQL identifiers, the way the plan and the index definition write them
+async function neededColumns(client: PoolClient, plan: unknown, table: string) {
+  const columns = await client.query<{ name: string }>(
+    `SELECT DISTINCT quote_ident(a.attname) AS name
+     FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid
+     WHERE c.relname = $1 AND c.relkind IN ('r', 'p', 'm') AND a.attnum > 0 AND NOT a.attisdropped`,
+    [table],
+  );
+  return columnsRead(
+    plan,
+    table,
+    columns.rows.map((row) => row.name),
+  );
 }

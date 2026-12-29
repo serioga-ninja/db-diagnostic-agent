@@ -137,19 +137,34 @@ function indexVerdict(check: IndexCheck): string {
 // below this share the cost is in joins, sorts or many tables, and naming one would mislead
 const MAIN_TABLE_SHARE = 0.4;
 
-// Models tend to try one index after another on the same table. When an index is not the fix, say
-// which table is.
+// a longer list is no advice: an index on that many columns is nearly a copy of the table
+const MAX_LISTED_COLUMNS = 8;
+
+// Models tend to try one index after another on the same table, or to leave out a column the query
+// needs. When an index is not the fix, say where the cost is and what the index lacks.
 function whereCostGoes(check: IndexCheck): string[] {
-  const { cheaper, indexTable, mostExpensive } = check;
+  const { cheaper, indexTable, mostExpensive, columnsNeeded, columnsMissing } = check;
   if (cheaper && costDrop(check) >= SLIGHT_COST_DROP) return [];
   if (!mostExpensive || mostExpensive.share < MAIN_TABLE_SHARE) return [];
 
   const { table, share } = mostExpensive;
   const fact = `Where the cost is: about ${Math.round(share * 100)}% of the plan is reading ${table}`;
+  const list = (columns: string[] | undefined) =>
+    columns && columns.length > 0 && columns.length <= MAX_LISTED_COLUMNS
+      ? columns.join(', ')
+      : undefined;
+
+  if (table !== indexTable) {
+    const needed = list(columnsNeeded);
+    return [
+      `${fact}, but this index is on ${indexTable}. Another index on ${indexTable} is unlikely to be the fix: check one on ${table}, e.g. one that has every column the query reads from it${needed ? ` (${needed})` : ''}, or change the query so that it reads less of it.`,
+    ];
+  }
+  const missing = list(columnsMissing);
   return [
-    table === indexTable
-      ? `${fact}, the table of this index. Compare the index with how the plan reads that table, or change the query so that it reads less of it.`
-      : `${fact}, but this index is on ${indexTable}. Another index on ${indexTable} is unlikely to be the fix: check one on ${table}, e.g. one that has every column the query reads from it, or change the query so that it reads less of it.`,
+    missing
+      ? `${fact}, the table of this index. The query also reads columns from it that the index does not have: ${missing}. For each of those Postgres must visit the table row. Check the index again with them added, or change the query so that it reads less of that table.`
+      : `${fact}, the table of this index. Compare the index with how the plan reads that table, or change the query so that it reads less of it.`,
   ];
 }
 
