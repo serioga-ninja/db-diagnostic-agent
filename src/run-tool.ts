@@ -1,7 +1,7 @@
 // Run one tool directly, without the agent or the Anthropic API:
 //   pnpm tool run_explain sql=@cases/01-filter-no-index.sql
-//   pnpm tool query_schema tableName=clients
-//   pnpm tool search_codebase pattern=injuryprofile
+//   pnpm tool query_schema tableName=orders
+//   pnpm tool search_codebase pattern=customer_id
 // key=value sets an input field; a value starting with @ is read from that file.
 import 'dotenv/config';
 import { readFileSync } from 'node:fs';
