@@ -1,4 +1,4 @@
-"""Web interface for the agent: pnpm ui
+"""Web interface for the agent: pnpm ui  (scripts/ui.ts starts it)
 
 Runs the same command as `pnpm dev`, with --json, and shows its events as they come. All the logic
 stays in src/: this file only collects the question and draws the answer.

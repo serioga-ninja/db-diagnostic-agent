@@ -11,19 +11,12 @@ report with a specific fix.
 
 ## Web interface
 
-Needs Python 3.10 or newer. Once:
-
-```
-python -m venv .venv
-.venv\Scripts\activate          # Windows; on macOS and Linux: source .venv/bin/activate
-pip install -r ui/requirements.txt
-```
-
-Then, with the environment activated:
-
 ```
 pnpm ui
 ```
+
+Needs Python 3.10 or newer. The first run installs Streamlit into `.venv` in this folder, so it takes
+a minute longer. There is nothing to activate.
 
 The page opens at http://localhost:8501 and works only on this computer. To let colleagues on the
 same network open it, start it with
