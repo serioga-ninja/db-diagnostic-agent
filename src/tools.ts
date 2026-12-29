@@ -91,6 +91,7 @@ const checkIndexTool = defineTool({
     return [
       `Verdict: ${indexVerdict(check)}`,
       `Estimated cost: ${costBefore} without the index, ${costAfter} with it (${costChange(check)}; planner units, not milliseconds).`,
+      ...whereCostGoes(check),
       `Plan with the index:\n${planAfter}`,
     ].join('\n\n');
   },
@@ -131,6 +132,25 @@ function indexVerdict(check: IndexCheck): string {
     return 'the index DOES NOT HELP: the planner can use it, but the plan is not cheaper. It may repeat an existing index.';
   }
   return 'the index DOES NOT HELP: the planner does not use it. Compare it with the query: column order, DESC and NULLS FIRST/LAST, a partial-index predicate the query does not contain, an expression that differs from the one in the query. Do not recommend it as is.';
+}
+
+// below this share the cost is in joins, sorts or many tables, and naming one would mislead
+const MAIN_TABLE_SHARE = 0.4;
+
+// Models tend to try one index after another on the same table. When an index is not the fix, say
+// which table is.
+function whereCostGoes(check: IndexCheck): string[] {
+  const { cheaper, indexTable, mostExpensive } = check;
+  if (cheaper && costDrop(check) >= SLIGHT_COST_DROP) return [];
+  if (!mostExpensive || mostExpensive.share < MAIN_TABLE_SHARE) return [];
+
+  const { table, share } = mostExpensive;
+  const fact = `Where the cost is: about ${Math.round(share * 100)}% of the plan is reading ${table}`;
+  return [
+    table === indexTable
+      ? `${fact}, the table of this index. Compare the index with how the plan reads that table, or change the query so that it reads less of it.`
+      : `${fact}, but this index is on ${indexTable}. Another index on ${indexTable} is unlikely to be the fix: check one on ${table}, e.g. one that has every column the query reads from it, or change the query so that it reads less of it.`,
+  ];
 }
 
 const searchCodebaseTool = defineTool({

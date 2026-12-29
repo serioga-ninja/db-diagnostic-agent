@@ -1,4 +1,5 @@
 import { Pool, type PoolClient, type QueryConfig } from 'pg';
+import { mostExpensiveTable } from './plan-cost.js';
 
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
@@ -160,6 +161,14 @@ export async function checkIndex(input: string, createIndex: string) {
       [index.indexrelid],
     );
     const after = await explain();
+    const afterJson = await client.query<{ 'QUERY PLAN': unknown }>(
+      singleStatement(`EXPLAIN (FORMAT JSON) ${sql}`),
+    );
+    const onTable = await client.query<{ relname: string }>(
+      `SELECT c.relname FROM ${schema}.hypopg() h JOIN pg_class c ON c.oid = h.indrelid
+       WHERE h.indexrelid = $1`,
+      [index.indexrelid],
+    );
 
     return {
       used: after.plan.includes(index.indexname),
@@ -167,6 +176,8 @@ export async function checkIndex(input: string, createIndex: string) {
       costBefore: before.cost,
       costAfter: after.cost,
       planAfter: after.plan,
+      indexTable: onTable.rows.at(0)?.relname,
+      mostExpensive: mostExpensiveTable(afterJson.rows.at(0)?.['QUERY PLAN']),
       existingCopy: same.rows.at(0)?.indexname,
     };
   }, options);
